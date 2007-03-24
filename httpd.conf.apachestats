@@ -1,0 +1,17 @@
+
+Alias /apachestats "/srv/www/apachestats"
+<Directory "/srv/www/apachestats">
+    Options Indexes
+    AllowOverride None
+
+    Order allow,deny
+    Allow from all
+
+    #AuthType Basic
+    #AuthName "apachestats requires authorization"
+    #AuthUserFile /srv/www-local/.passwd
+    #Require valid-user
+    #Satisfy Any
+</Directory>
+
+# vim: set ft=apache ts=4 sw=4 expandtab smarttab:

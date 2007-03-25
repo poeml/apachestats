@@ -1,2 +1,2 @@
--*/1 * * * *    root    /usr/local/bin/log_server_status_rrd
--*/3 * * * *    root    /usr/local/bin/graph_server_status_rrd
+-*/1 * * * *    root    apachestats-log
+-*/3 * * * *    root    apachestats-graph

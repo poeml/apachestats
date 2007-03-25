@@ -54,7 +54,7 @@ if os.path.exists(graph_pidfile):
         if not os.path.exists(graph_pidfile):
             break
 if os.path.exists(graph_pidfile):
-    print '%s still exists after waiting 30 seconds... aborting'
+    print '%s still exists after waiting 30 seconds... aborting' % graph_pidfile
     sys.exit(1)
 
 r.update(rrd.Val(rps, busy, idle, total_accesses, latency), 

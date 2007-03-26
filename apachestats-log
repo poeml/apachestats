@@ -25,6 +25,7 @@ t = time.time()
 s = opener.open(request).readlines()
 latency = int((time.time() - t) * 1000)
 
+rps = None
 for line in s:
     if line.startswith('ReqPerSec'):
         rps = line.split(':')[1].strip()
@@ -34,6 +35,10 @@ for line in s:
         idle = line.split(':')[1].strip()
     elif line.startswith('Total Accesses'):
         total_accesses = line.split(':')[1].strip()
+
+if not rps:
+    sys.exit('%s: Please set "ExtendedStatus On" so that mod_status provides all data' 
+             % os.path.basename(__file__))
 
 r = rrd.RoundRobinDatabase(rrd_db)
 

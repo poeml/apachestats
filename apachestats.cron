@@ -1,2 +1,4 @@
 -*/1 * * * *    root    apachestats-log
--*/3 * * * *    root    apachestats-graph
+
+# suppress a common and strange warning message
+-*/3 * * * *    root    apachestats-graph 2>&1 | grep -v "\<horiz>\>"

@@ -1,4 +1,4 @@
 -*/1 * * * *    root    apachestats-log
 
 # suppress a common and strange warning message
--*/3 * * * *    root    apachestats-graph 2>&1 | grep -v "\<horiz>\>"
+-*/3 * * * *    root    nice -n -10 apachestats-graph 2>&1 | grep -v "\<horiz\>"

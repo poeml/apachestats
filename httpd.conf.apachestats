@@ -14,4 +14,9 @@ Alias /apachestats "/srv/www/apachestats"
     #Satisfy Any
 </Directory>
 
+# extended status is required.
+<IfModule mod_status.c>
+    ExtendedStatus on
+</IfModule>
+
 # vim: set ft=apache ts=4 sw=4 expandtab smarttab:

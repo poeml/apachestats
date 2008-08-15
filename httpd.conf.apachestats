@@ -16,7 +16,9 @@ Alias /apachestats "/srv/www/apachestats"
 
 # extended status is required.
 <IfModule mod_status.c>
-    ExtendedStatus on
+    #ExtendedStatus on
 </IfModule>
+# but note, it can't be inside a virtual host context.
+
 
 # vim: set ft=apache ts=4 sw=4 expandtab smarttab:

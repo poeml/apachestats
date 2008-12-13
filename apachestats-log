@@ -10,6 +10,7 @@ import pyrrdtool as rrd
 import urllib2
 
 rrd_db = '/var/log/apache2/server-status.rrd'
+reqs_last_file = '/var/log/apache2/server-status.reqs_last'
 graph_pidfile = '/var/run/graph_server_status_rrd.pid'
 server_status_url = 'http://localhost/server-status?auto'
 
@@ -34,7 +35,14 @@ for line in s:
     elif line.startswith('IdleWorkers'):
         idle = line.split(':')[1].strip()
     elif line.startswith('Total Accesses'):
-        total_accesses = line.split(':')[1].strip()
+        reqs = line.split(':')[1].strip()
+
+try:
+    reqs_last = open(reqs_last_file).read().rstrip()
+except:
+    reqs_last = 0
+open(reqs_last_file, 'w').write('%s\n' % reqs)
+reqs_delta = (int(reqs) - int(reqs_last)) / 60
 
 if not rps:
     sys.exit('%s: Please set "ExtendedStatus On" so that mod_status provides all data' 
@@ -43,10 +51,10 @@ if not rps:
 r = rrd.RoundRobinDatabase(rrd_db)
 
 if not os.path.exists(rrd_db):
-    r.create(rrd.DataSource("reqPerSec", type=rrd.GaugeDST, heartbeat=120, min=0),
+    r.create(rrd.DataSource("reqPerSecSlidingAvg", type=rrd.GaugeDST, heartbeat=120, min=0),
              rrd.DataSource("busyWorkers", type=rrd.GaugeDST, heartbeat=120, min=0),
              rrd.DataSource("idleWorkers", type=rrd.GaugeDST, heartbeat=120, min=0),
-             rrd.DataSource("totalAccesses", type=rrd.CounterDST, heartbeat=120, min=0),
+             rrd.DataSource("reqPerSec", type=rrd.GaugeDST, heartbeat=120, min=0),
              rrd.DataSource("latency", type=rrd.GaugeDST, heartbeat=120, min=0, max=1000),
              rrd.RoundRobinArchive(cf=rrd.AverageCF, xff=0.5, steps=1, rows=10080),
              rrd.RoundRobinArchive(cf=rrd.AverageCF, xff=0.5, steps=60, rows=8760))
@@ -62,12 +70,8 @@ if os.path.exists(graph_pidfile):
     print '%s still exists after waiting 30 seconds... aborting' % graph_pidfile
     sys.exit(1)
 
-# There is a general problem with the request counter. rrdtool knows data type COUNTER, and counters can
-# (like the request count) be reset from time to time. rrdtool can handle
-# counter wraps, which require a maximum to be known. But we don't know a maximum...
-# Don't know how to solve that, yet.
 
-r.update(rrd.Val(rps, busy, idle, total_accesses, latency), 
-         template=('reqPerSec', 'busyWorkers', 'idleWorkers', 'totalAccesses', 'latency'))
+r.update(rrd.Val(rps, busy, idle, reqs_delta, latency), 
+         template=('reqPerSecSlidingAvg', 'busyWorkers', 'idleWorkers', 'reqPerSec', 'latency'))
 
 

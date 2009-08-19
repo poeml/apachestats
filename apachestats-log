@@ -8,8 +8,10 @@ __license__ = 'GPL'
 import sys, os, time
 import pyrrdtool as rrd
 import urllib2
+import commands
 
 rrd_db = '/var/log/apache2/server-status.rrd'
+rrd_mem_db = '/var/log/apache2/httpd2-memusage.rrd'
 reqs_last_file = '/var/log/apache2/server-status.reqs_last'
 graph_pidfile = '/var/run/graph_server_status_rrd.pid'
 server_status_url = 'http://localhost/server-status?auto'
@@ -59,6 +61,13 @@ if not os.path.exists(rrd_db):
              rrd.RoundRobinArchive(cf=rrd.AverageCF, xff=0.5, steps=1, rows=10080),
              rrd.RoundRobinArchive(cf=rrd.AverageCF, xff=0.5, steps=60, rows=8760))
 
+rm = rrd.RoundRobinDatabase(rrd_mem_db)
+
+if not os.path.exists(rrd_mem_db):
+    rm.create(rrd.DataSource("memusage", type=rrd.GaugeDST, heartbeat=120, min=0, max=1000),
+             rrd.RoundRobinArchive(cf=rrd.AverageCF, xff=0.5, steps=1, rows=10080),
+             rrd.RoundRobinArchive(cf=rrd.AverageCF, xff=0.5, steps=60, rows=8760))
+
 # while another rrdtool process is reading the db, it is locked
 # we can do nothing than wait a bit
 if os.path.exists(graph_pidfile):
@@ -74,4 +83,10 @@ if os.path.exists(graph_pidfile):
 r.update(rrd.Val(rps, busy, idle, reqs_delta, latency), 
          template=('reqPerSecSlidingAvg', 'busyWorkers', 'idleWorkers', 'reqPerSec', 'latency'))
 
+r, out = commands.getstatusoutput('httpd2-memusage')
+if r == 0:
+    mem_total_mb = out.splitlines()[-1].split(':')[1].split()[0]
+    mem_total_mb = int(mem_total_mb.split('.')[0])
+
+    rm.update(rrd.Val(mem_total_mb), template=('memusage',))
 

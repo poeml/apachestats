@@ -1,7 +1,7 @@
 #!/usr/bin/python
 
-__version__ = '0.2'
-__author__ = 'Peter Poeml <poeml@suse.de>'
+__version__ = '0.4'
+__author__ = 'Peter Poeml <peter@poeml.de>'
 __copyright__ = 'Novell Inc.'
 __license__ = 'GPL'
 

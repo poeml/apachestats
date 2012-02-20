@@ -3,4 +3,4 @@
 -*/1 * * * *    root    flock -n /var/run/LOCK-apachestats -c apachestats-log
 
 # suppress a common and strange warning message
--*/3 * * * *    root    flock -n /var/run/LOCK-apachestats -w 10 -c apachestats-graph 2>&1  | grep -v "flock: -w: Success" | grep -v "\<horiz\>"
+-*/3 * * * *    root    flock -w 10 -n /var/run/LOCK-apachestats -c apachestats-graph 2>&1  | grep -v "flock: -w: Success" | grep -v "\<horiz\>"

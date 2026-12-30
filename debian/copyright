@@ -1,0 +1,4 @@
+Original apachestats by Peter Poeml, copyright Novell Inc. (GPL).
+The Python 3 implementation and packaging are released under the GNU
+General Public License version 2 or later. Debian systems provide the
+full license in /usr/share/common-licenses/GPL-2.

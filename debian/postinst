@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+    if ! getent passwd apachestats >/dev/null; then
+        adduser --system --group --no-create-home --home /var/lib/apachestats apachestats
+    fi
+    install -d -o apachestats -g apachestats -m 0755 /var/lib/apachestats
+    install -d -o apachestats -g apachestats -m 0700 /var/lib/apachestats/state
+fi
+#DEBHELPER#
+exit 0

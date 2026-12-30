@@ -1,0 +1,3 @@
+apachestats-log usr/bin
+web/index.html usr/share/apachestats
+debian/apachestats.conf etc/apachestats

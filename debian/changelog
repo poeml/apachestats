@@ -1,0 +1,6 @@
+apachestats (2.0.0~alpha2-2) unstable; urgency=medium
+
+  * Automate collection with an unprivileged systemd timer.
+  * Provide static dashboard and opt-in Apache configuration.
+
+ -- Peter Poeml <peter@poeml.de>  Wed, 30 Dec 2026 22:30:00 +0100

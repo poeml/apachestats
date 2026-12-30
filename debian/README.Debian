@@ -1,0 +1,11 @@
+The timer starts automatically on systemd. The Apache configuration is
+unchanged. Enable mod_status and ExtendedStatus on localhost before use.
+The local default vhost must serve /server-status?auto without redirects.
+Change PORT in /etc/apachestats/apachestats.conf if needed.
+Check systemctl status apachestats.timer and journalctl -u apachestats.
+After the first run, serve /var/lib/apachestats/web locally, for example
+python3 -m http.server 8080 --bind 127.0.0.1 -d /var/lib/apachestats/web
+The dashboard contains WSGI names. Keep it private.
+No old user cron jobs are modified. Stop any previous collector first.
+The timer updates /var/lib/apachestats/state. Existing histories there
+are retained on upgrade. Removing the package does not delete data.

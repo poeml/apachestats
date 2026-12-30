@@ -1,0 +1,51 @@
+import json, tempfile, threading, time, runpy
+from http.server import HTTPServer, BaseHTTPRequestHandler, SimpleHTTPRequestHandler
+from pathlib import Path
+from functools import partial
+from shutil import copy
+
+class Status(BaseHTTPRequestHandler):
+    def do_GET(self):
+        assert self.path=='/server-status?auto'
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(f'Total Accesses: {i+100}\nUptime: {age}\nBusyWorkers: 3\nIdleWorkers: 7\nReqPerSec: 0.5\n'.encode())
+    def log_message(self,*a): pass
+
+def serve(handler):
+    server=HTTPServer(('127.0.0.1',0),handler)
+    threading.Thread(target=server.serve_forever,daemon=True).start()
+    return server.server_port
+
+m=runpy.run_path('apachestats-log')
+port=serve(Status)
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp)
+    end=int(time.time())//60*60
+    for i in range(21):
+        age=1000+i*60 if i<20 else 10
+        m['collect'](root,port,end+(i-20)*60)
+    m['export'](root,root,end)
+    rows=json.loads((root/'day.json').read_text())['rows']
+    assert rows[-2][1]==0.01667 and rows[-1][1] is None, rows[-2:]
+    print('RRD OK')
+    import sys
+    if '--browser' in sys.argv:
+        from playwright.sync_api import sync_playwright
+        copy('web/index.html',root)
+        port=serve(partial(SimpleHTTPRequestHandler,directory=tmp))
+        with sync_playwright() as pw:
+            import os
+            browser=pw.chromium.launch(executable_path=os.getenv('CHROMIUM'))
+            page=browser.new_page()
+            page.goto(f'http://127.0.0.1:{port}/')
+            page.wait_for_function('view.length>5',timeout=3000)
+            box=page.locator('canvas').first.bounding_box()
+            page.mouse.move(box['x']+20,box['y']+30)
+            page.mouse.down()
+            page.mouse.move(box['x']+400,box['y']+30)
+            page.mouse.up()
+            assert page.evaluate('view.length<rows.length && charts.length===5')
+            page.click('#reset')
+            assert page.evaluate('view.length===rows.length')
+            print('Zoom OK')

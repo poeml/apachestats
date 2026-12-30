@@ -1,92 +1,71 @@
-#!/usr/bin/python
+#!/usr/bin/python3
+"""One local Apache sample per timer invocation."""
+import argparse, fcntl, json, subprocess, time
+from pathlib import Path
+from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler
 
-__version__ = '0.5'
-__author__ = 'Peter Poeml <peter@poeml.de>'
-__copyright__ = 'Novell Inc.'
-__license__ = 'GPL'
+class LocalOnly(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
 
-import sys, os, time
-import pyrrdtool as rrd
-import urllib2
-import commands
+def atomic(path, data):
+    tmp = path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(data, allow_nan=False, separators=(',', ':')))
+    tmp.replace(path)
 
-rrd_db = '/var/log/apache2/server-status.rrd'
-rrd_mem_db = '/var/log/apache2/httpd2-memusage.rrd'
-reqs_last_file = '/var/log/apache2/server-status.reqs_last'
-graph_pidfile = '/var/run/graph_server_status_rrd.pid'
-server_status_url = 'http://localhost/server-status?auto'
+def rrd(*args):
+    return subprocess.check_output(['rrdtool', *args], text=True)
 
-if len(sys.argv) > 1:
-    rrd_db = sys.argv[1]
+def collect(root, port, now):
+    db = root/'apache-v2.rrd'
+    state = root/'previous.json'
+    if not db.exists():
+        rrd('create', db, '--start', str(now-60), '--step', '60',
+            *[f'DS:{name}:GAUGE:125:0:U' for name in ('rate','busy','idle','probe_ms','average')],
+            *[f'RRA:{cf}:0.5:{step}:{rows}' for cf in ('AVERAGE','MAX')
+              for step, rows in [(1,43200),(15,2880),(60,43800)]])
+    start = time.monotonic()
+    client = build_opener(ProxyHandler({}), LocalOnly())
+    with client.open(f'http://127.0.0.1:{port}/server-status?auto', timeout=5) as response:
+        lines = response.read(262144).decode().splitlines()
+    ms = round((time.monotonic()-start)*1000, 3)
+    fields = dict(line.split(': ',1) for line in lines if ': ' in line)
+    count = int(fields['Total Accesses'])
+    uptime = int(fields['Uptime'])
+    rate = 'U'
+    if state.exists():
+        last, total, age = json.loads(state.read_text())
+        delta = now-last
+        if 0 < delta <= 125 and count >= total and abs(uptime-age-delta)<=2 and uptime>=age:
+            rate = (count-total)/delta
+    values = [now,rate,int(fields['BusyWorkers']),int(fields['IdleWorkers']),ms,float(fields['ReqPerSec'])]
+    rrd('update', db, ':'.join(map(str,values)))
+    atomic(state,[now,count,uptime])
 
-request = urllib2.Request(server_status_url)
-opener = urllib2.build_opener()
-request.add_header('User-Agent', '%s/%s' \
-                   % (os.path.basename(__file__), __version__))
+def export(root, web, now):
+    web.mkdir(parents=True,exist_ok=True)
+    for name, span, step in [('day',86400,60),('month',2592000,900),('year',31536000,3600)]:
+        end = now//step*step
+        raw = rrd('fetch',root/'apache-v2.rrd','AVERAGE','-r',str(step),'-s',str(end-span),'-e',str(end))
+        rows = []
+        for line in raw.splitlines():
+            if ':' not in line:
+                continue
+            stamp, data = line.split(':')
+            if int(stamp)<=end:
+                rows.append([int(stamp),*[None if 'nan' in v.lower() else round(float(v),5) for v in data.split()]])
+        first = next((i for i,row in enumerate(rows) if any(v is not None for v in row[1:])),len(rows))
+        atomic(web/(name+'.json'),dict(version=1,generated=now,columns=['unix','rate','busy','idle','probe_ms','average'],rows=rows[first:]))
 
-t = time.time()
-s = opener.open(request).readlines()
-latency = int((time.time() - t) * 1000)
-
-rps = None
-for line in s:
-    if line.startswith('ReqPerSec'):
-        rps = line.split(':')[1].strip()
-    elif line.startswith('BusyWorkers'):
-        busy = line.split(':')[1].strip()
-    elif line.startswith('IdleWorkers'):
-        idle = line.split(':')[1].strip()
-    elif line.startswith('Total Accesses'):
-        reqs = line.split(':')[1].strip()
-
-try:
-    reqs_last = open(reqs_last_file).read().rstrip()
-except:
-    reqs_last = 0
-open(reqs_last_file, 'w').write('%s\n' % reqs)
-reqs_delta = (int(reqs) - int(reqs_last)) / 60
-
-if not rps:
-    sys.exit('%s: Please set "ExtendedStatus On" so that mod_status provides all data' 
-             % os.path.basename(__file__))
-
-r = rrd.RoundRobinDatabase(rrd_db)
-
-if not os.path.exists(rrd_db):
-    r.create(rrd.DataSource("reqPerSecSlidingAvg", type=rrd.GaugeDST, heartbeat=120, min=0),
-             rrd.DataSource("busyWorkers", type=rrd.GaugeDST, heartbeat=120, min=0),
-             rrd.DataSource("idleWorkers", type=rrd.GaugeDST, heartbeat=120, min=0),
-             rrd.DataSource("reqPerSec", type=rrd.GaugeDST, heartbeat=120, min=0),
-             rrd.DataSource("latency", type=rrd.GaugeDST, heartbeat=120, min=0, max=1000),
-             rrd.RoundRobinArchive(cf=rrd.AverageCF, xff=0.5, steps=1, rows=10080),
-             rrd.RoundRobinArchive(cf=rrd.AverageCF, xff=0.5, steps=60, rows=8760))
-
-rm = rrd.RoundRobinDatabase(rrd_mem_db)
-
-if not os.path.exists(rrd_mem_db):
-    rm.create(rrd.DataSource("memusage", type=rrd.GaugeDST, heartbeat=120, min=0, max=1000),
-             rrd.RoundRobinArchive(cf=rrd.AverageCF, xff=0.5, steps=1, rows=10080),
-             rrd.RoundRobinArchive(cf=rrd.AverageCF, xff=0.5, steps=60, rows=8760))
-
-# while another rrdtool process is reading the db, it is locked
-# we can do nothing than wait a bit
-if os.path.exists(graph_pidfile):
-    for i in range(10):
-        time.sleep(3)
-        if not os.path.exists(graph_pidfile):
-            break
-if os.path.exists(graph_pidfile):
-    print '%s still exists after waiting 30 seconds... aborting' % graph_pidfile
-    sys.exit(1)
-
-
-r.update(rrd.Val(rps, busy, idle, reqs_delta, latency), 
-         template=('reqPerSecSlidingAvg', 'busyWorkers', 'idleWorkers', 'reqPerSec', 'latency'))
-
-r, out = commands.getstatusoutput('httpd2-memusage')
-if r == 0:
-    mem_total_mb = out.splitlines()[-1].split(':')[1].split()[0]
-    mem_total_mb = int(mem_total_mb.split('.')[0])
-
-    rm.update(rrd.Val(mem_total_mb), template=('memusage',))
-
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--state',type=Path,default=Path('/var/lib/apachestats'))
+    parser.add_argument('--web',type=Path)
+    parser.add_argument('--port',type=int,default=80)
+    args = parser.parse_args()
+    args.state.mkdir(parents=True,exist_ok=True)
+    with (args.state/'lock').open('w') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        collect(args.state,args.port,int(time.time()))
+    if args.web:
+        export(args.state,args.web,int(time.time()))

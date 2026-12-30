@@ -1,0 +1,47 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>apachestats · Apache</title>
+<style>
+body{background:#101923;color:#edf5ff;font:15px system-ui;margin:4% auto;width:92%;max-width:1150px}
+header,nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap}header{justify-content:space-between}
+button{color:inherit;background:#203349;border:0;border-radius:6px;padding:10px;cursor:pointer}
+button.active{background:#12685f}section{background:#172536;margin:14px 0;padding:16px;border-radius:12px}
+canvas{width:100%;height:145px;touch-action:none;cursor:crosshair}strong{float:right;color:#65e8c7}p{color:#acbfd5}
+</style>
+<header><h1>apachestats</h1><nav><button data-range="day">24 h</button><button data-range="month">30 Tage</button><button data-range="year">1 Jahr</button><button id="reset">Zoom zurück</button></nav></header>
+<p id="info"></p><main></main><p>Zum Zoomen einen Zeitraum aufziehen. Alle Diagramme folgen derselben Zeitachse.</p>
+<script>
+const $=s=>document.querySelector(s), names=['Requests / s','Belegte Worker','Freie Worker','Statusabfrage · ms','Requests / s seit Start'];
+let rows=[], view=[], start=null, range='day', generated;
+const charts=names.map((name,i)=>{
+ const el=document.createElement('section');el.innerHTML=name+'<strong></strong><canvas></canvas>';
+ $('main').append(el);const c=el.querySelector('canvas');
+ const pos=e=>Math.max(0,Math.min(view.length-1,Math.round(e.offsetX/c.clientWidth*(view.length-1))));
+ c.onpointerdown=e=>{start=pos(e);c.setPointerCapture(e.pointerId)};
+ c.onpointermove=e=>draw(pos(e));c.onpointerleave=()=>draw();c.onpointercancel=()=>start=null;
+ c.onpointerup=e=>{let end=pos(e);if(start!==null&&Math.abs(start-end)>2)view=view.slice(Math.min(start,end),Math.max(start,end)+1);start=null;draw()};
+ return c
+});
+const date=t=>new Date(t*1000).toLocaleString('de-DE');
+function draw(idx){
+ if(!view.length){$('#info').textContent='Noch keine abgeschlossene Messminute';return}
+ $('#info').textContent=date(view[0][0])+' – '+date(view.at(-1)[0])+' · '+(idx==null?'Stand '+date(generated):date(view[idx][0]));
+ charts.forEach((c,i)=>{
+ let w=c.width=c.clientWidth*2,h=c.height=290,g=c.getContext('2d'),key=i+1;
+ let max=view.reduce((m,r)=>r[key]==null?m:Math.max(m,r[key]),-1),peak=max>0?max:1;
+ c.previousElementSibling.textContent=(view[idx??view.length-1][key]??'–')+'  ·  Max Ø '+(max>=0?max:'–');
+ g.strokeStyle='#32465b';for(let j=1;j<=4;j++)g.fillStyle='#32465b',g.fillRect(0,j*68,w,1);
+ let x=j=>j*w/Math.max(1,view.length-1);g.beginPath();g.strokeStyle='#65e8c7';g.lineWidth=3;
+ view.forEach((r,j)=>{if(r[key]==null)return;let y=272-258*r[key]/peak;
+ if(!j||view[j-1][key]==null){g.moveTo(x(j),y);g.lineTo(x(j)+2,y)}else g.lineTo(x(j),y)});
+ g.stroke();g.fillStyle='#ffcb70';if(idx!=null)g.fillRect(x(idx),0,2,h);
+ if(start!=null&&idx!=null){g.fillStyle='#ffffff22';g.fillRect(x(start),0,x(idx)-x(start),h)}
+ })
+}
+async function load(r){
+ range=r;try{let res=await fetch(r+'.json',{cache:'no-store'});if(!res.ok)throw Error(res.status);
+ let data=await res.json();if(range!==r)return;generated=data.generated;rows=view=data.rows;
+ document.querySelectorAll('[data-range]').forEach(b=>b.classList.toggle('active',b.dataset.range===r));draw()
+ }catch(e){$('#info').textContent='Messdaten fehlen · '+e}}
+document.querySelectorAll('[data-range]').forEach(b=>b.onclick=()=>load(b.dataset.range));
+$('#reset').onclick=()=>{view=rows;draw()};onresize=()=>draw();load(range);
+</script></html>

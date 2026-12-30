@@ -1,70 +1,170 @@
-# apachestats 2.0 alpha 2.1
+# apachestats
 
-Python 3 and RRDtool. The tag svn-r19 preserves the original GPL sources
-(Copyright Novell Inc.). Imported from https://svn.poeml.de/svn/apachestats/trunk/
-with revision messages, dates and SVN usernames. The @svn.poeml.de
-addresses are synthetic identifiers. New code under GPL v2 or later.
-Never deploy the old public Apache configuration.
+**What was Apache doing when the site slowed down?** apachestats records
+[Apache httpd’s mod_status](https://httpd.apache.org/docs/2.4/mod/mod_status.html)
+once a minute. Drag across a spike in the request rate to see how worker
+availability, response times, traffic and memory changed over the same period.
 
-## Local trial on Debian 13
+A systemd timer runs a short-lived Python collector. RRDtool keeps the
+history on disk. Apache serves static HTML and JSON, and the browser draws
+the graphs. Collection continues with the dashboard closed. No access log
+reader, database server or separate dashboard service is required.
 
-Install python3 and rrdtool. Use an unprivileged account. Configure mod_status
-with ExtendedStatus On, restricted to local access, on the loopback default
-virtual host. Check that /server-status?auto returns BusyWorkers, IdleWorkers,
-Total Accesses, Uptime and ReqPerSec. From the checkout run
+## Reading the graphs during an incident
 
-    ./apachestats-log --state ./state --web ./web
-    python3 -m http.server 8080 --bind 127.0.0.1 --directory web
+Start with **requests per second and idle workers**. The busiest minute
+isn't always the one in which clients had to wait.
 
-Repeat the first command once per minute via crontab with absolute paths.
-Use --port to change the Apache port. Keep state outside the web root.
-Open http://127.0.0.1:8080/ locally or via SSH forwarding. Restrict
-access to trusted administrators. JSON includes WSGI process group names.
-The dashboard refreshes every minute while visible and unzoomed.
-Reset zoom to resume. Failed probes leave the last successful export
-in place. A stale snapshot is flagged after 150 seconds.
+| What you see | What to check next |
+| --- | --- |
+| Requests/s climb while idle workers remain available and duration stays flat | Apache is handling more work. Compare outgoing bytes/s to see whether response sizes changed too. |
+| Requests/s stay flat, duration rises and idle workers approach zero | Check the scoreboard. Are workers reading requests, sending replies or in keep-alive? Check the active MPM and the error log for MaxRequestWorkers warnings before raising limits. |
+| A single WSGI group grows while other groups stay flat | Compare its process count and memory across a similar workload and a worker recycle. An increase in total RSS alone does not establish a leak. |
+| The local status probe gets slower | Compare system load and busy workers. The probe measures a loopback HTTP request including the response body. Test the public route separately for DNS, TLS and network delays. |
 
-## Upgrade from alpha 1
+In the **24 h** view, move the pointer over a graph to read all graphs at
+the same time. Drag to zoom. **Zoom zurück** returns to the full range and
+resumes automatic refresh. An unzoomed, visible tab refreshes once a minute.
 
-Fast-forward the existing checkout. Keep your cron command, state directory
-and web directory. If serving a separate copy of index.html, update that
-copy too. Reload the page after the next export. No database conversion.
-The first new counter sample only establishes a baseline. Missing values
-are null. Coarse archives need several samples before data appears.
+## Installation on Debian 13
 
-apache-v2.rrd retains its original 30-day minute and quarter-hour archives
-and five-year hourly history (AVERAGE and MAX). Additional status.rrd and
-mem-*.rrd files keep 48 hours at one minute, 31 days at 15 minutes and
-370 days hourly. Per-group files remain on disk when groups disappear.
-One RRD per observed group. The JSON v2 views cover 24h, 30 days and
-365 days and regenerate every minute, quarter hour and hour respectively.
-current.json contains the latest snapshot. Use columns to interpret rows.
-Peaks are maxima of minute samples. Shorter spikes can be missed.
-Duration is the change in Total Duration divided by completed accesses.
-Longer views average interval means without weighting by request count.
-Traffic uses Total kBytes and includes the monitoring request over time.
-CPULoad comes directly from Apache. The local probe includes body reads.
+Packages are built in the [openSUSE Build Service](https://build.opensuse.org/package/show/home:poeml/apachestats).
+Use the [Debian 13 repository](https://download.opensuse.org/repositories/home:/poeml/Debian_13/)
+if you already trust and have configured `home:poeml` as an APT source.
+Otherwise, the [architecture-independent package](https://download.opensuse.org/repositories/home:/poeml/Debian_13/all/)
+is also available for individual installation with `apt install ./filename.deb`.
 
-Linux process accounting covers visible apache2/httpd processes on this
-host, including other instances. RSS double counts shared pages. PSS is
-omitted for a group if any observed member lacks readable smaps_rollup.
-Process titles can be truncated by mod_wsgi. Matching visible prefixes
-are combined. Do not elevate privileges for the collector.
+### 1. Install and check the collector
 
-Still pending: access log analysis, high-frequency live mode and packaging.
+With the APT source configured, run as root on the Apache host:
 
-## Tests
+```sh
+apt update
+apt install apachestats
+systemctl list-timers apachestats.timer
+curl -fsS 'http://127.0.0.1/server-status?auto'
+```
 
-    python3 test.py
-    python3 test.py --browser
+The package starts the timer automatically. The default probe uses HTTP
+on **127.0.0.1:80**. Look for `Total Accesses`, `Uptime`, `BusyWorkers`
+and `IdleWorkers`. A login page, redirect or ordinary HTML page usually
+means the request reached the wrong virtual host.
 
-The latter also needs Playwright and its Chromium installation.
+If your existing status endpoint works, keep it. If port 80 redirects to
+HTTPS or serves another application, use the bundled site below for both
+the dashboard and the probe.
 
-## OBS releases
+### 2. Enable the local dashboard
 
-Pushes to main build and test Debian sources. Configure OBS_USER and
-OBS_PASSWORD in this repository's Actions secrets. To publish, run
-Actions → OBS packages → Run workflow on main with publish enabled.
-The destination is home:poeml/apachestats. Use a newer Debian version
-for each release. Update the upstream version for changes outside debian/.
-Generate local sources with bash packaging/obs/source.sh from a clean checkout.
+The optional site binds to **127.0.0.1:8080**. Check that the port is
+free first. Enable `mod_status` with `ExtendedStatus On` and review any
+existing status handlers to ensure they are restricted to trusted clients.
+
+```sh
+ss -ltn 'sport = :8080'
+a2enmod status
+a2ensite apachestats
+apache2ctl configtest && systemctl reload apache2
+curl -fsS 'http://127.0.0.1:8080/server-status?auto'
+```
+
+To collect from this site, set `PORT=8080` in
+`/etc/apachestats/apachestats.conf`. The next run reads the new value.
+This setting changes the probe destination only. The listener is configured
+in `/etc/apache2/sites-available/apachestats.conf`.
+
+### 3. Connect from your workstation
+
+```sh
+ssh -N -L 127.0.0.1:18080:127.0.0.1:8080 admin@webserver
+```
+
+Replace `admin@webserver` with your SSH destination. Open
+[http://127.0.0.1:18080/](http://127.0.0.1:18080/) while the tunnel is open.
+Keep the dashboard private. It exposes operational details including process
+group names. Local users on the server can also reach the loopback listener.
+
+## Is collection working?
+
+```sh
+systemctl status apachestats.timer
+journalctl -u apachestats.service -n 20 --no-pager
+curl -fsS http://127.0.0.1:8080/current.json | python3 -m json.tool
+```
+
+- **Service inactive between runs** is expected. The timer should be active.
+  A successful run ends with `Deactivated successfully`.
+- **Empty graphs at first** are normal. Rates need two counter readings.
+  Start with the 24-hour view. Longer intervals take time to fill.
+- **Old data still visible** can mean the probe failed. Check the snapshot
+  timestamp and journal. The dashboard flags snapshots older than 150 seconds.
+- **Missing PSS** means the collector could not read every process in that
+  group. Keep it unprivileged. RSS counts shared pages more than once.
+
+## What the numbers mean
+
+- **Requests/s** compares completed requests between samples with Apache’s
+  average since startup. On a quiet host, the probe itself contributes about
+  one request per minute and can account for the only busy worker.
+- **Request duration** uses the change in `Total Duration` divided by the
+  change in `Total Accesses`. For example, 600 requests and 12,000 ms of
+  additional duration give a 20 ms mean. A few very slow requests can hide
+  in that mean. Use access logs with `%D` for individual durations, percentiles
+  or a breakdown by virtual host. apachestats currently reports server-wide
+  counters even when the probe runs on a dedicated virtual host.
+- **Worker counts** are snapshots. RRDtool can interpolate between sample
+  times, so archived counts may be fractional. A peak between polls can go
+  undetected. In the longer views, the peak lines preserve the largest
+  archived minute values for request rate and busy workers.
+- **Process memory** covers all visible Linux `apache2` and `httpd`
+  processes on the host, including other instances. The total already
+  includes the WSGI groups. Truncated process titles can merge groups with
+  the same visible prefix.
+
+## History on disk
+
+| Dashboard range | Resolution | Export updated |
+| --- | --- | --- |
+| 24 hours | 1 minute | Every minute |
+| 30 days | 15 minutes | Every quarter hour |
+| 1 year | 1 hour | Every hour |
+
+Zooming enlarges the selected export. Use the 24-hour view for minute
+detail. Longer views average interval means without weighting them by
+request count.
+
+Back up **`/var/lib/apachestats/state/`** to preserve the history.
+The JSON files under `/var/lib/apachestats/web/` can be regenerated.
+Each RRD has a fixed size. New process groups create additional files.
+
+| Archive | Minute data | 15-minute data | Hourly data |
+| --- | --- | --- | --- |
+| `apache-v2.rrd` — requests, workers, local probe | 30 days | 30 days | 5 years |
+| `status.rrd` and `mem-*.rrd` — additional metrics | 48 hours | 31 days | 370 days |
+
+To investigate a spike from several days ago at minute resolution, query
+the archive directly as root. The first column contains Unix timestamps.
+
+```sh
+rrdtool fetch /var/lib/apachestats/state/apache-v2.rrd AVERAGE \
+    --resolution 60 --start end-7d --end now
+```
+
+## Project history
+
+Peter Poeml developed apachestats while working on the openSUSE download
+infrastructure and [MirrorBrain](https://mirrorbrain.org/). A redirect
+server could handle a rush of download requests while the mirrors carried
+most of the bytes. Watching Apache’s request rate and worker pool alongside
+traffic made that distinction visible.
+
+The [Subversion history](https://svn.poeml.de/svn/apachestats/trunk/)
+begins on 24 March 2007. The original Python scripts sampled Apache every
+minute and generated server-side graphs every three minutes. The
+[svn-r19 tag](https://github.com/poeml/apachestats/tree/svn-r19) preserves
+the original implementation. Version 2 keeps the one-minute sampling
+interval and RRDtool archives, moves graph rendering into the browser and
+adds synchronized zoom and Linux process-group statistics.
+
+The original code is copyright Novell Inc. and licensed under the GPL.
+The new implementation is licensed under GPL version 2 or later.

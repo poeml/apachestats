@@ -9,7 +9,7 @@ class Status(BaseHTTPRequestHandler):
         assert self.path=='/server-status?auto'
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(f'Total Accesses: {i+100}\nUptime: {age}\nBusyWorkers: 3\nIdleWorkers: 7\nReqPerSec: 0.5\n'.encode())
+        self.wfile.write(f'Total Accesses: {i+100}\nUptime: {age}\nBusyWorkers: 3\nIdleWorkers: 7\nTotal Duration: {i*55}\nTotal kBytes: {i*60}\nScoreboard: W____\nReqPerSec: 0.5\n'.encode())
     def log_message(self,*a): pass
 
 def serve(handler):
@@ -28,7 +28,24 @@ with tempfile.TemporaryDirectory() as tmp:
     m['export'](root,root,end)
     rows=json.loads((root/'day.json').read_text())['rows']
     assert rows[-2][1]==0.01667 and rows[-1][1] is None, rows[-2:]
-    print('RRD OK')
+    data=json.loads((root/'day.json').read_text())
+    row=dict(zip(data['columns'],rows[-2]))
+    assert row['duration_ms']==55 and row['bytes_s']==1024 and row['score_writing']==1
+    assert rows[-1][data['columns'].index('duration_ms')] is None
+    stamps=[(root/f).stat().st_mtime_ns for f in ('month.json','year.json')]
+    m['export'](root,root,end+1)
+    assert stamps==[(root/f).stat().st_mtime_ns for f in ('month.json','year.json')]
+    for pid in ('1','2'):
+        proc=root/pid
+        proc.mkdir()
+        (proc/'comm').write_text('apache2')
+        (proc/'cmdline').write_text('(wsgi:belegung) -k start')
+        (proc/'status').write_text('VmRSS: 1024 kB')
+    (proc/'smaps_rollup').write_text('header\nPss: 512 kB')
+    groups=m['memory'](root)
+    assert groups['all']['pss'] is None
+    assert groups['wsgi-belegung']==dict(rss=2,processes=2,pss=None)
+    print('RRD, counters, cache and WSGI OK')
     import sys
     if '--browser' in sys.argv:
         from playwright.sync_api import sync_playwright
@@ -45,7 +62,7 @@ with tempfile.TemporaryDirectory() as tmp:
             page.mouse.down()
             page.mouse.move(box['x']+400,box['y']+30)
             page.mouse.up()
-            assert page.evaluate('view.length<rows.length && charts.length===5')
-            page.click('#reset')
+            assert page.evaluate('view.length<rows.length && charts.length>=12')
+            page.click('#reset'); page.wait_for_function('view.length===rows.length')
             assert page.evaluate('view.length===rows.length')
             print('Zoom OK')

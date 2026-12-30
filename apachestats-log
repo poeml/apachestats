@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """One local Apache sample per timer invocation."""
-import argparse, fcntl, json, subprocess, time
+import argparse, fcntl, json, re, subprocess, time
 from pathlib import Path
 from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler
 
@@ -24,11 +24,12 @@ def collect(root, port, now):
             *[f'DS:{name}:GAUGE:125:0:U' for name in ('rate','busy','idle','probe_ms','average')],
             *[f'RRA:{cf}:0.5:{step}:{rows}' for cf in ('AVERAGE','MAX')
               for step, rows in [(1,43200),(15,2880),(60,43800)]])
-    start = time.monotonic()
     client = build_opener(ProxyHandler({}), LocalOnly())
+    start = time.monotonic()
     with client.open(f'http://127.0.0.1:{port}/server-status?auto', timeout=5) as response:
-        lines = response.read(262144).decode().splitlines()
+        raw = response.read(262144)
     ms = round((time.monotonic()-start)*1000, 3)
+    lines = raw.decode().splitlines()
     fields = dict(line.split(': ',1) for line in lines if ': ' in line)
     count = int(fields['Total Accesses'])
     uptime = int(fields['Uptime'])
@@ -38,24 +39,108 @@ def collect(root, port, now):
         delta = now-last
         if 0 < delta <= 125 and count >= total and abs(uptime-age-delta)<=2 and uptime>=age:
             rate = (count-total)/delta
-    values = [now,rate,int(fields['BusyWorkers']),int(fields['IdleWorkers']),ms,float(fields['ReqPerSec'])]
+    values = [now,rate,int(fields['BusyWorkers']),int(fields['IdleWorkers']),ms,float(fields['ReqPerSec']) if 'ReqPerSec' in fields else 'U']
     rrd('update', db, ':'.join(map(str,values)))
     atomic(state,[now,count,uptime])
 
-def export(root, web, now):
-    web.mkdir(parents=True,exist_ok=True)
-    for name, span, step in [('day',86400,60),('month',2592000,900),('year',31536000,3600)]:
-        end = now//step*step
-        raw = rrd('fetch',root/'apache-v2.rrd','AVERAGE','-r',str(step),'-s',str(end-span),'-e',str(end))
-        rows = []
-        for line in raw.splitlines():
-            if ':' not in line:
+    old = root/'counters.json'
+    prev = json.loads(old.read_text()) if old.exists() else {}
+    counters = {k:int(fields[k]) for k in ('Total kBytes','Total Duration') if k in fields}
+    extra = {}
+    if rate != 'U' and prev.get('time') == last:
+        for key, name, scale, divisor in [
+                ('Total kBytes','bytes_s',1024,delta),
+                ('Total Duration','duration_ms',1,count-total)]:
+            if key in counters and key in prev and counters[key]>=prev[key] and divisor:
+                extra[name]=(counters[key]-prev[key])*scale/divisor
+    atomic(old,dict(counters,time=now))
+    metrics = {k:extra.get(k) for k in ('bytes_s','duration_ms')}
+    for k in ('Load1','Load5','Load15','CPULoad','Uptime','GracefulWorkers',
+              'ParentServerConfigGeneration','ParentServerMPMGeneration'):
+        metrics[k] = float(fields[k]) if k in fields else None
+    for char, label in zip('_SRWKDCLGI.', 'idle starting reading writing keepalive dns closing logging graceful cleanup open'.split()):
+        metrics['score_'+label] = fields['Scoreboard'].count(char) if 'Scoreboard' in fields else None
+    groups = memory()
+    current = dict(time=now, metrics=metrics, groups=groups,
+                   mpm=fields.get('ServerMPM'), restart=fields.get('RestartTime'))
+    atomic(root/'current.json',current)
+    series = {'status':metrics}
+    for group, data in groups.items():
+        series['mem-'+group]=data
+    for label, data in series.items():
+        path=root/(label+'.rrd')
+        if not path.exists():
+            rrd('create',path,'--start',str(now-60),'--step','60',
+                *[f'DS:m{i}:GAUGE:125:0:U' for i in range(len(data))],
+                *[f'RRA:AVERAGE:0.5:{step}:{rows}' for step,rows in [(1,2880),(15,2976),(60,8880)]])
+        rrd('update',path,':'.join([str(now)]+[str(v) if v is not None else 'U' for v in data.values()]))
+
+
+def memory(proc=Path('/proc')):
+    groups={}
+    for p in proc.glob('[0-9]*'):
+        try:
+            if (p/'comm').read_text().strip() not in ('apache2','httpd'):
                 continue
-            stamp, data = line.split(':')
+            status=(p/'status').read_text()
+            rss=int(status.split('VmRSS:')[1].split()[0])
+            cmd=(p/'cmdline').read_bytes()[:128].decode(errors='replace')
+        except (OSError,ValueError,IndexError):
+            continue
+        match=re.match(r'\(wsgi:([\w.-]{1,64})',cmd)
+        name='wsgi-'+match[1] if match else 'httpd'
+        try:
+            pss=int((p/'smaps_rollup').read_text().split('\nPss:')[1].split()[0])
+        except (OSError,ValueError,IndexError):
+            pss=None
+        for key in ('all',name):
+            d=groups.setdefault(key,dict(processes=0,rss=0,pss=0))
+            d['processes']+=1
+            d['rss']+=rss/1024
+            d['pss']=None if pss is None or d['pss'] is None else d['pss']+pss/1024
+    return groups
+
+def fetch(path,step,start,end,cf='AVERAGE'):
+    raw=rrd('fetch',path,cf,'-r',str(step),'-s',str(start),'-e',str(end))
+    for line in raw.splitlines():
+        if ':' in line:
+            stamp,data=line.split(':')
             if int(stamp)<=end:
-                rows.append([int(stamp),*[None if 'nan' in v.lower() else round(float(v),5) for v in data.split()]])
-        first = next((i for i,row in enumerate(rows) if any(v is not None for v in row[1:])),len(rows))
-        atomic(web/(name+'.json'),dict(version=1,generated=now,columns=['unix','rate','busy','idle','probe_ms','average'],rows=rows[first:]))
+                yield int(stamp),[None if 'nan' in v.lower() else round(float(v),5) for v in data.split()]
+
+def export(root,web,now):
+    web.mkdir(parents=True,exist_ok=True)
+    cur=json.loads((root/'current.json').read_text())
+    atomic(web/'current.json',cur)
+    series={'status':list(cur['metrics'])}
+    for group in cur['groups']:
+        series['mem-'+group]=[group+'_'+k for k in ('processes','rss','pss')]
+    for name,span,step in [('day',86400,60),('month',2592000,900),('year',31536000,3600)]:
+        end=now//step*step
+        dest=web/(name+'.json')
+        if step>60 and dest.exists() and dest.stat().st_mtime>=end:
+            with dest.open() as stream:
+                if stream.read(12).startswith('{"version":2'):
+                    continue
+        cols=['unix','rate','busy','idle','probe_ms','average']
+        db=root/'apache-v2.rrd'
+        rows=dict(fetch(db,step,end-span,end))
+        if step>60:
+            series_max=dict(fetch(db,step,end-span,end,'MAX'))
+            cols.extend(['rate_peak','busy_peak'])
+            for t,row in rows.items():
+                row.extend(series_max.get(t,[None,None])[:2])
+        for key,headers in series.items():
+            cols.extend(headers)
+            data=dict(fetch(root/(key+'.rrd'),step,end-span,end))
+            empty=[None]*len(headers)
+            for t,row in rows.items():
+                row.extend(data.get(t,empty))
+        result=[]
+        for t,row in rows.items():
+            if result or any(v is not None for v in row):
+                result.append([t,*row])
+        atomic(dest,dict(version=2,generated=now,columns=cols,rows=result,step=step))
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
@@ -67,5 +152,5 @@ if __name__ == '__main__':
     with (args.state/'lock').open('w') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         collect(args.state,args.port,int(time.time()))
-    if args.web:
-        export(args.state,args.web,int(time.time()))
+        if args.web:
+            export(args.state,args.web,int(time.time()))

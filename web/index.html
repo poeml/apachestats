@@ -1,47 +1,129 @@
-<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>apachestats · Apache</title>
+<!doctype html>
+<html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>apachestats · Serverstatus</title>
 <style>
-body{background:#101923;color:#edf5ff;font:15px system-ui;margin:4% auto;width:92%;max-width:1150px}
-header,nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap}header{justify-content:space-between}
-button{color:inherit;background:#203349;border:0;border-radius:6px;padding:10px;cursor:pointer}
-button.active{background:#12685f}section{background:#172536;margin:14px 0;padding:16px;border-radius:12px}
-canvas{width:100%;height:145px;touch-action:none;cursor:crosshair}strong{float:right;color:#65e8c7}p{color:#acbfd5}
+*{box-sizing:border-box}
+body{background:#0b1520;color:#e4edf7;font:14px/1.5 system-ui;margin:32px auto;width:94%;max-width:1380px}
+header,nav,.legend{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header{justify-content:space-between}h1{letter-spacing:-1px;margin:0}h1 span{color:#5be3c1}
+button{color:inherit;background:#203349;border:0;border-radius:6px;padding:10px 15px;cursor:pointer}
+button.active{background:#11695f}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(465px,100%),1fr));gap:14px}
+section,#status{background:#132231;border:1px solid #23374a;padding:16px;border-radius:12px;min-width:0}
+#status{margin:18px 0;color:#afc6db;overflow-wrap:anywhere}
+canvas{width:100%;height:185px;touch-action:none;cursor:crosshair;display:block}
+p,small{color:#a7bdd3}#info{position:sticky;top:0;background:#0b1520;padding:10px 0;z-index:2}
+.legend{font-size:12px;font-variant-numeric:tabular-nums;margin:6px 0;gap:12px}
+strong{font-variant-numeric:tabular-nums}
 </style>
-<header><h1>apachestats</h1><nav><button data-range="day">24 h</button><button data-range="month">30 Tage</button><button data-range="year">1 Jahr</button><button id="reset">Zoom zurück</button></nav></header>
-<p id="info"></p><main></main><p>Zum Zoomen einen Zeitraum aufziehen. Alle Diagramme folgen derselben Zeitachse.</p>
+<header><h1>apache<span>stats</span></h1><nav><button data-range="day">24 h</button><button data-range="month">30 Tage</button><button data-range="year">1 Jahr</button><button id="reset">Zoom zurück</button></nav></header>
+<div id="status"></div>
+<div id="info">Lade Messwerte …</div>
+<main></main>
+<p>Zum Zoomen einen Zeitraum aufziehen. Ø und Spitzen beziehen sich auf archivierte Messintervalle. RSS zählt gemeinsamen Speicher mehrfach. Fehlende Werte erscheinen als Lücken.</p>
 <script>
-const $=s=>document.querySelector(s), names=['Requests / s','Belegte Worker','Freie Worker','Statusabfrage · ms','Requests / s seit Start'];
-let rows=[], view=[], start=null, range='day', generated;
-const charts=names.map((name,i)=>{
- const el=document.createElement('section');el.innerHTML=name+'<strong></strong><canvas></canvas>';
- $('main').append(el);const c=el.querySelector('canvas');
- const pos=e=>Math.max(0,Math.min(view.length-1,Math.round(e.offsetX/c.clientWidth*(view.length-1))));
- c.onpointerdown=e=>{start=pos(e);c.setPointerCapture(e.pointerId)};
- c.onpointermove=e=>draw(pos(e));c.onpointerleave=()=>draw();c.onpointercancel=()=>start=null;
- c.onpointerup=e=>{let end=pos(e);if(start!==null&&Math.abs(start-end)>2)view=view.slice(Math.min(start,end),Math.max(start,end)+1);start=null;draw()};
- return c
-});
+const $=s=>document.querySelector(s), colors=['#5be3c1','#ffbc71','#88afff','#ed98e0','#c3db6b','#ff8383'];
+const fmt=x=>x==null?'–':x.toLocaleString('de-DE',{maximumFractionDigits:3});
 const date=t=>new Date(t*1000).toLocaleString('de-DE');
+let rows=[],view=[],charts=[],cols=[],start=null,range='day',generated,step,request=0;
+function chart(title,spec){
+ const lines=Object.entries(spec).map(([k,label])=>[cols.indexOf(k),label]).filter(([k])=>k>0);
+ if(!lines.length)return;
+ const el=document.createElement('section');
+ el.innerHTML='<b></b><div class="legend"></div><canvas></canvas><small></small>';
+ el.firstChild.textContent=title;
+ $('main').append(el);
+ const c=el.querySelector('canvas');
+ charts.push({c,lines});
+ const pos=e=>Math.max(0,Math.min(view.length-1,Math.round((e.offsetX-56)/(c.clientWidth-70)*(view.length-1))));
+ c.onpointerdown=e=>{if(view.length){start=pos(e);c.setPointerCapture(e.pointerId)}};
+ c.onpointermove=e=>draw(pos(e));c.onpointerleave=()=>draw();c.onpointercancel=()=>{start=null;draw()};
+ c.onpointerup=e=>{
+   let end=pos(e);
+   if(start!==null&&Math.abs(start-end)>2)view=view.slice(Math.min(start,end),Math.max(start,end)+1);
+   start=null;draw()
+ };
+}
+function build(){
+ $('main').replaceChildren();charts=[];
+ chart('Anfragen · /s',{rate:'Intervall',average:'Seit Start',rate_peak:'Spitze'});
+ chart('Worker',{busy:'Belegt',idle:'Frei',GracefulWorkers:'Auslaufend',busy_peak:'Spitze'});
+ chart('Durchsatz · B/s',{bytes_s:'Ausgehend'});
+ chart('Request-Dauer · ms',{duration_ms:'Intervallmittel'});
+ chart('Lokale Statusabfrage · ms',{probe_ms:'Dauer'});
+ chart('Apache CPU · %',{CPULoad:'Seit Start'});
+ chart('Systemlast',{Load1:'1 min',Load5:'5 min',Load15:'15 min'});
+ chart('Scoreboard · Bearbeitung',{score_reading:'Lesen',score_writing:'Antwort',score_keepalive:'Keep-alive',score_logging:'Log',score_closing:'Schließen'});
+ chart('Scoreboard · Prozesse',{score_starting:'Start',score_dns:'DNS',score_graceful:'Graceful',score_cleanup:'Cleanup'});
+ chart('Scoreboard · Kapazität',{score_open:'Offene Slots',score_idle:'Frei'});
+ chart('Apache · Generation',{ParentServerConfigGeneration:'Konfiguration',ParentServerMPMGeneration:'MPM'});
+ chart('Laufzeit · s',{Uptime:'Apache'});
+ for(const key of cols.filter(k=>k.endsWith('_rss'))){
+   const g=key.slice(0,-4);
+   chart((g==='all'?'Apache gesamt':g)+' · MiB',{[key]:'RSS',[g+'_pss']:'PSS'});
+ }
+}
 function draw(idx){
  if(!view.length){$('#info').textContent='Noch keine abgeschlossene Messminute';return}
- $('#info').textContent=date(view[0][0])+' – '+date(view.at(-1)[0])+' · '+(idx==null?'Stand '+date(generated):date(view[idx][0]));
- charts.forEach((c,i)=>{
- let w=c.width=c.clientWidth*2,h=c.height=290,g=c.getContext('2d'),key=i+1;
- let max=view.reduce((m,r)=>r[key]==null?m:Math.max(m,r[key]),-1),peak=max>0?max:1;
- c.previousElementSibling.textContent=(view[idx??view.length-1][key]??'–')+'  ·  Max Ø '+(max>=0?max:'–');
- g.strokeStyle='#32465b';for(let j=1;j<=4;j++)g.fillStyle='#32465b',g.fillRect(0,j*68,w,1);
- let x=j=>j*w/Math.max(1,view.length-1);g.beginPath();g.strokeStyle='#65e8c7';g.lineWidth=3;
- view.forEach((r,j)=>{if(r[key]==null)return;let y=272-258*r[key]/peak;
- if(!j||view[j-1][key]==null){g.moveTo(x(j),y);g.lineTo(x(j)+2,y)}else g.lineTo(x(j),y)});
- g.stroke();g.fillStyle='#ffcb70';if(idx!=null)g.fillRect(x(idx),0,2,h);
- if(start!=null&&idx!=null){g.fillStyle='#ffffff22';g.fillRect(x(start),0,x(idx)-x(start),h)}
- })
+ $('#info').textContent=date(view[0][0])+' – '+date(view.at(-1)[0])+' · '+(idx==null?'Stand '+date(generated):date(view[idx][0]))+' · '+step/60+' min';
+ for(const {c,lines} of charts){
+   const w=c.clientWidth,h=185,d=window.devicePixelRatio||1;
+   c.width=w*d;c.height=h*d;
+   const ctx=c.getContext('2d');ctx.scale(d,d);
+   const x=j=>56+j*(w-70)/Math.max(1,view.length-1);
+   let max=0;
+   for(const r of view)for(const [k] of lines)max=Math.max(max,r[k]||0);
+   max=max||1;
+   const y=v=>154-142*v/max;
+   ctx.font='11px system-ui';ctx.textAlign='right';
+   for(let j=0;j<=4;j++){
+     let v=max*j/4;
+     ctx.fillStyle='#2a4054';ctx.fillRect(56,y(v),w-70,1);
+     ctx.fillStyle='#9fb5ca';ctx.fillText(fmt(v),50,y(v)+4,48)
+   }
+   const ticks=Math.min(view.length,Math.floor(w/95));
+   for(let j=0;j<ticks;j++){
+     let n=Math.round(j*(view.length-1)/Math.max(1,ticks-1));
+     ctx.textAlign=j===0?'left':j===ticks-1?'right':'center';
+     const dt=new Date(view[n][0]*1000);
+     ctx.fillText(step===60?dt.toTimeString().slice(0,5):dt.toLocaleDateString('de-DE',{day:'2-digit',month:'2-digit'})+(step===900?' '+dt.toTimeString().slice(0,5):''),x(n),176)
+   }
+   const legend=c.previousElementSibling;legend.replaceChildren();
+   lines.forEach(([k,label],i)=>{
+     const span=document.createElement('strong');span.style.color=colors[i];
+     span.textContent=label+' '+fmt(view[idx??view.length-1][k]);legend.append(span);
+     ctx.beginPath();ctx.strokeStyle=colors[i];ctx.lineWidth=1.6;
+     view.forEach((r,j)=>{
+       if(r[k]==null)return;
+       if(!j||view[j-1][k]==null)ctx.moveTo(x(j)-1,y(r[k]));
+       ctx.lineTo(x(j),y(r[k]))
+     });ctx.stroke()
+   });
+   const vals=view.map(r=>r[lines[0][0]]).filter(v=>v!=null);
+   c.nextElementSibling.textContent=vals.length?lines[0][1]+' · Min '+fmt(Math.min(...vals))+'   Ø '+fmt(vals.reduce((a,b)=>a+b)/vals.length)+'   Max '+fmt(Math.max(...vals))+'   Zuletzt '+fmt(view.at(-1)[lines[0][0]]):'Keine Messwerte';
+   if(idx!=null){
+     ctx.fillStyle='#ffcb70';ctx.fillRect(x(idx),8,1,147);
+     if(start!=null){ctx.fillStyle='#ffffff22';ctx.fillRect(x(start),8,x(idx)-x(start),147)}
+   }
+ }
 }
 async function load(r){
- range=r;try{let res=await fetch(r+'.json',{cache:'no-store'});if(!res.ok)throw Error(res.status);
- let data=await res.json();if(range!==r)return;generated=data.generated;rows=view=data.rows;
- document.querySelectorAll('[data-range]').forEach(b=>b.classList.toggle('active',b.dataset.range===r));draw()
- }catch(e){$('#info').textContent='Messdaten fehlen · '+e}}
+ const id=++request;
+ try{
+   const [data,cur]=await Promise.all([r,'current'].map(async name=>{
+     const res=await fetch(name+'.json',{cache:'no-cache'});
+     if(!res.ok)throw Error(res.status);return res.json()
+   }));
+   if(id!==request)return;
+   if(data.version!==2)throw Error('Alpha-2-Export ausstehend');
+   range=r;generated=data.generated;step=data.step;rows=view=data.rows;cols=data.columns;
+   $('#status').textContent=(Date.now()/1000-cur.time>150?'⚠ Messung veraltet · ':'')+(cur.mpm||'Apache')+' · '+date(cur.time)+' · Neustart '+(cur.restart||'–')+' · '+Object.entries(cur.groups).map(([g,v])=>g+' × '+v.processes+' ('+fmt(v.rss)+' MiB RSS, '+fmt(v.pss)+' MiB PSS)').join(' · ');
+   document.querySelectorAll('[data-range]').forEach(b=>b.classList.toggle('active',b.dataset.range===r));
+   build();draw()
+ }catch(e){$('#info').textContent='Messdaten fehlen · '+e}
+}
 document.querySelectorAll('[data-range]').forEach(b=>b.onclick=()=>load(b.dataset.range));
-$('#reset').onclick=()=>{view=rows;draw()};onresize=()=>draw();load(range);
+$('#reset').onclick=()=>load(range);onresize=()=>draw();
+setInterval(()=>{if(!document.hidden&&view===rows&&start===null)load(range)},60000);
+load(range);
 </script></html>

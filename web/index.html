@@ -16,9 +16,15 @@ p,small{color:#a7bdd3}#info{position:sticky;top:0;background:#0b1520;padding:10p
 .legend{font-size:12px;font-variant-numeric:tabular-nums;margin:6px 0;gap:12px}
 strong{font-variant-numeric:tabular-nums}
 #host{color:#e4edf7;font-size:.8em;letter-spacing:0;overflow-wrap:anywhere}#host:not(:empty)::before{content:" / ";color:#829bb4}h1{min-width:0}
+#status{display:flex;flex-wrap:wrap;gap:6px 24px;align-items:center;margin-bottom:6px}
+#status strong,summary{color:#5be3c1}summary{cursor:pointer;padding:6px 0}
+details{overflow:auto}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+td,th{text-align:right;border-bottom:1px solid #26394b;padding:5px 12px}
+td:first-child,th:first-child{text-align:left}th{color:#a7bdd3}
 </style>
 <header><h1>apache<span>stats</span><span id="host"></span></h1><nav><button data-range="day">24 h</button><button data-range="month">30 Tage</button><button data-range="year">1 Jahr</button><button id="reset">Zoom zurück</button></nav></header>
 <div id="status"></div>
+<details id="memory"><summary>Prozessgruppen</summary><table></table></details>
 <div id="info">Lade Messwerte …</div>
 <main></main>
 <p>Zum Zoomen einen Zeitraum aufziehen. Ø und Spitzen beziehen sich auf archivierte Messintervalle. RSS zählt gemeinsamen Speicher mehrfach. Fehlende Werte erscheinen als Lücken.</p>
@@ -27,15 +33,51 @@ const $=s=>document.querySelector(s), colors=['#5be3c1','#ffbc71','#88afff','#ed
 const fmt=x=>x==null?'–':x.toLocaleString('de-DE',{maximumFractionDigits:3});
 const date=t=>new Date(t*1000).toLocaleString('de-DE');
 let rows=[],view=[],charts=[],cols=[],start=null,range='day',generated,step,request=0;
+function elapsed(value){
+ if(value==null)return '–';
+ const s=Math.round(value);
+ return [Math.floor(s/86400)+' d',Math.floor(s/3600)%24+' h',Math.floor(s/60)%60+' min',s%60+' s']
+   .slice(s>=86400?0:s>=3600?1:s>=60?2:3).join(' ');
+}
+const mib=v=>v==null?'–':v.toLocaleString('de-DE',{maximumFractionDigits:1})+' MiB';
+function statusPanel(cur){
+ const total=cur.groups.all, info=[cur.mpm||'Apache',date(cur.time)];
+ if(Date.now()/1000-cur.time>150)info.unshift('⚠ Messung veraltet');
+ if(cur.metrics.Uptime!=null)info.push('Laufzeit '+elapsed(cur.metrics.Uptime));
+ if(cur.restart)info.push('Start '+cur.restart);
+ if(total)info.push(total.processes+' Prozesse','RSS '+mib(total.rss));
+ if(total?.pss!=null)info.push('PSS '+mib(total.pss));
+ $('#status').replaceChildren(...info.map(t=>{
+   const node=document.createElement(t.startsWith('⚠')?'strong':'span');node.textContent=t;return node
+ }));
+ const groups=Object.entries(cur.groups).filter(([g])=>g!=='all').sort((a,b)=>b[1].rss-a[1].rss);
+ $('#memory').hidden=!groups.length;
+ const table=$('#memory table');table.replaceChildren();
+ const pss=groups.some(([,v])=>v.pss!=null);
+ function add(items,tag){
+   const tr=table.insertRow();
+   for(const item of items){const cell=document.createElement(tag);cell.textContent=item;tr.append(cell)}
+ }
+ add(['Gruppe','Prozesse','RSS',...(pss?['PSS']:[])],'th');
+ for(const [g,v] of groups)add([g,v.processes,mib(v.rss),...(pss?[mib(v.pss)]:[])],'td');
+}
+function axis(max,integer){
+ const rough=Math.max(max||1,0.00001)/6;
+ const base=10**Math.floor(Math.log10(rough));
+ const gap=Math.max(integer?1:0,[1,2,2.5,5,10].map(n=>n*base)
+   .find(n=>n>=rough&&(!integer||Number.isInteger(n)))||1);
+ return {gap,count:Math.max(1,Math.ceil(max/gap))};
+}
 function chart(title,spec){
- const lines=Object.entries(spec).map(([k,label])=>[cols.indexOf(k),label]).filter(([k])=>k>0);
+ const lines=Object.entries(spec).map(([k,label])=>[cols.indexOf(k),label]).filter(([k,label])=>k>0&&(label!=='PSS'||rows.some(r=>r[k]!=null)));
  if(!lines.length)return;
  const el=document.createElement('section');
  el.innerHTML='<b></b><div class="legend"></div><canvas></canvas><small></small>';
  el.firstChild.textContent=title;
  $('main').append(el);
  const c=el.querySelector('canvas');
- charts.push({c,lines});
+ const key=Object.keys(spec)[0];
+ charts.push({c,lines,title,key,integer:key==='busy'||key.startsWith('score_')||key.startsWith('Parent')});
  const pos=e=>Math.max(0,Math.min(view.length-1,Math.round((e.offsetX-56)/(c.clientWidth-70)*(view.length-1))));
  c.onpointerdown=e=>{if(view.length){start=pos(e);c.setPointerCapture(e.pointerId)}};
  c.onpointermove=e=>draw(pos(e));c.onpointerleave=()=>draw();c.onpointercancel=()=>{start=null;draw()};
@@ -67,20 +109,31 @@ function build(){
 function draw(idx){
  if(!view.length){$('#info').textContent='Noch keine abgeschlossene Messminute';return}
  $('#info').textContent=date(view[0][0])+' – '+date(view.at(-1)[0])+' · '+(idx==null?'Stand '+date(generated):date(view[idx][0]))+' · '+step/60+' min';
- for(const {c,lines} of charts){
+ for(const {c,lines,title,key,integer} of charts){
    const w=c.clientWidth,h=185,d=window.devicePixelRatio||1;
    c.width=w*d;c.height=h*d;
    const ctx=c.getContext('2d');ctx.scale(d,d);
    const x=j=>56+j*(w-70)/Math.max(1,view.length-1);
    let max=0;
    for(const r of view)for(const [k] of lines)max=Math.max(max,r[k]||0);
-   max=max||1;
-   const y=v=>154-142*v/max;
+   let factor=1,heading=title;
+   if(key==='bytes_s'){
+     const unit=Math.max(0,Math.min(3,Math.floor(Math.log2(max||1)/10)));
+     factor=1024**unit;heading='Durchsatz · '+['B','KiB','MiB','GiB'][unit]+'/s'
+   }
+   if(key==='Uptime'){
+     factor=max>=86400?86400:max>=3600?3600:max>=60?60:1;
+     heading='Laufzeit · '+({86400:'Tage',3600:'Stunden',60:'Minuten',1:'Sekunden'})[factor]
+   }
+   c.parentNode.firstChild.textContent=heading;
+   const format=v=>v==null?'–':key==='Uptime'?elapsed(v):key.endsWith('_rss')?fmt(Math.round(v*10)/10):fmt(v/factor);
+   const {gap,count}=axis(max/factor,integer);
+   const y=v=>154-142*v/(gap*count*factor);
    ctx.font='11px system-ui';ctx.textAlign='right';
-   for(let j=0;j<=4;j++){
-     let v=max*j/4;
+   for(let j=0;j<=count;j++){
+     let v=gap*j*factor;
      ctx.fillStyle='#2a4054';ctx.fillRect(56,y(v),w-70,1);
-     ctx.fillStyle='#9fb5ca';ctx.fillText(fmt(v),50,y(v)+4,48)
+     ctx.fillStyle='#9fb5ca';ctx.fillText(fmt(v/factor),50,y(v)+4,48)
    }
    const ticks=Math.min(view.length,Math.floor(w/95));
    for(let j=0;j<ticks;j++){
@@ -92,7 +145,7 @@ function draw(idx){
    const legend=c.previousElementSibling;legend.replaceChildren();
    lines.forEach(([k,label],i)=>{
      const span=document.createElement('strong');span.style.color=colors[i];
-     span.textContent=label+' '+fmt(view[idx??view.length-1][k]);legend.append(span);
+     span.textContent=label+' '+format(view[idx??view.length-1][k]);legend.append(span);
      ctx.beginPath();ctx.strokeStyle=colors[i];ctx.lineWidth=1.6;
      view.forEach((r,j)=>{
        if(r[k]==null)return;
@@ -101,7 +154,7 @@ function draw(idx){
      });ctx.stroke()
    });
    const vals=view.map(r=>r[lines[0][0]]).filter(v=>v!=null);
-   c.nextElementSibling.textContent=vals.length?lines[0][1]+' · Min '+fmt(Math.min(...vals))+'   Ø '+fmt(vals.reduce((a,b)=>a+b)/vals.length)+'   Max '+fmt(Math.max(...vals))+'   Zuletzt '+fmt(view.at(-1)[lines[0][0]]):'Keine Messwerte';
+   c.nextElementSibling.textContent=vals.length?lines[0][1]+' · Min '+format(Math.min(...vals))+'   Ø '+format(vals.reduce((a,b)=>a+b)/vals.length)+'   Max '+format(Math.max(...vals))+'   Zuletzt '+format(view.at(-1)[lines[0][0]]):'Keine Messwerte';
    if(idx!=null){
      ctx.fillStyle='#ffcb70';ctx.fillRect(x(idx),8,1,147);
      if(start!=null){ctx.fillStyle='#ffffff22';ctx.fillRect(x(start),8,x(idx)-x(start),147)}
@@ -121,7 +174,7 @@ async function load(r){
    $('#host').textContent=host;
    document.title=host?host+' · apachestats':'apachestats · Serverstatus';
    range=r;generated=data.generated;step=data.step;rows=view=data.rows;cols=data.columns;
-   $('#status').textContent=(Date.now()/1000-cur.time>150?'⚠ Messung veraltet · ':'')+(cur.mpm||'Apache')+' · '+date(cur.time)+' · Neustart '+(cur.restart||'–')+' · '+Object.entries(cur.groups).map(([g,v])=>g+' × '+v.processes+' ('+fmt(v.rss)+' MiB RSS, '+fmt(v.pss)+' MiB PSS)').join(' · ');
+   statusPanel(cur);
    document.querySelectorAll('[data-range]').forEach(b=>b.classList.toggle('active',b.dataset.range===r));
    build();draw()
  }catch(e){$('#info').textContent='Messdaten fehlen · '+e}

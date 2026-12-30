@@ -69,4 +69,16 @@ with tempfile.TemporaryDirectory() as tmp:
             assert page.evaluate('view.length<rows.length && charts.length>=12')
             page.click('#reset'); page.wait_for_function('view.length===rows.length')
             assert page.evaluate('view.length===rows.length')
-            print('Zoom OK')
+            assert page.evaluate("axis(251,true).gap===50")
+            assert page.evaluate("elapsed(270764)==='3 d 3 h 12 min 44 s'")
+            page.evaluate("""() => {
+              const group={processes:2,rss:116.09,pss:null};
+              statusPanel({time:Date.now()/1000,metrics:{},groups:{all:group,wsgi:group}});
+            }""")
+            assert 'PSS' not in page.locator('#memory').text_content()
+            assert '116,1 MiB' in page.locator('#memory').text_content()
+            page.evaluate("""() => {
+              statusPanel({time:Date.now()/1000,metrics:{},groups:{httpd:{processes:1,rss:10,pss:6}}});
+            }""")
+            assert 'PSS' in page.locator('#memory').text_content()
+            print('Zoom and dashboard formatting OK')

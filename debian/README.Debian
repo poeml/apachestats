@@ -1,11 +1,15 @@
-The timer starts automatically on systemd. The Apache configuration is
-unchanged. Enable mod_status and ExtendedStatus on localhost before use.
-The local default vhost must serve /server-status?auto without redirects.
-Change PORT in /etc/apachestats/apachestats.conf if needed.
-Check systemctl status apachestats.timer and journalctl -u apachestats.
-After the first run, serve /var/lib/apachestats/web locally, for example
-python3 -m http.server 8080 --bind 127.0.0.1 -d /var/lib/apachestats/web
-The dashboard contains WSGI names. Keep it private.
-No old user cron jobs are modified. Stop any previous collector first.
-The timer updates /var/lib/apachestats/state. Existing histories there
-are retained on upgrade. Removing the package does not delete data.
+The timer starts automatically on systemd. The optional site is disabled
+by default. Check that TCP port 8080 is free and mod_status, mod_alias,
+mod_dir and ExtendedStatus are enabled. mod_headers is optional.
+
+  a2ensite apachestats
+  apache2ctl configtest && systemctl reload apache2
+  curl -fsS 'http://127.0.0.1:8080/server-status?auto'
+
+After checking the status response, set PORT=8080 in
+/etc/apachestats/apachestats.conf if desired. The default remains 80.
+The next timer invocation reads this setting. Check journalctl -u apachestats.
+The site serves http://127.0.0.1:8080/ locally. Keep it private.
+No user cron jobs are modified. Stop any previous collector first.
+The timer updates /var/lib/apachestats/state. Removing the package does
+not delete history. Disable the site before purging the package.

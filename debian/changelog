@@ -1,3 +1,9 @@
+apachestats (2.0.0~alpha2.1-1) unstable; urgency=medium
+
+  * Display the collector hostname in the dashboard header and browser tab.
+
+ -- Peter Poeml <peter@poeml.de>  Thu, 31 Dec 2026 00:10:00 +0100
+
 apachestats (2.0.0~alpha2-3) unstable; urgency=medium
 
   * Ship an opt-in loopback Apache site with a read-only dashboard

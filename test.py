@@ -1,3 +1,4 @@
+import socket
 import json, tempfile, threading, time, runpy
 from http.server import HTTPServer, BaseHTTPRequestHandler, SimpleHTTPRequestHandler
 from pathlib import Path
@@ -26,6 +27,7 @@ with tempfile.TemporaryDirectory() as tmp:
         age=1000+i*60 if i<20 else 10
         m['collect'](root,port,end+(i-20)*60)
     m['export'](root,root,end)
+    assert json.loads((root/'current.json').read_text())['hostname']==socket.gethostname()
     rows=json.loads((root/'day.json').read_text())['rows']
     assert rows[-2][1]==0.01667 and rows[-1][1] is None, rows[-2:]
     data=json.loads((root/'day.json').read_text())
@@ -57,6 +59,8 @@ with tempfile.TemporaryDirectory() as tmp:
             page=browser.new_page()
             page.goto(f'http://127.0.0.1:{port}/')
             page.wait_for_function('view.length>5',timeout=3000)
+            assert page.locator('#host').text_content()==socket.gethostname()
+            assert page.title()==socket.gethostname()+' · apachestats'
             box=page.locator('canvas').first.bounding_box()
             page.mouse.move(box['x']+20,box['y']+30)
             page.mouse.down()

@@ -1,4 +1,4 @@
-# apachestats 2.0 alpha 2
+# apachestats 2.0 alpha 2.1
 
 Python 3 and RRDtool. The tag svn-r19 preserves the original GPL sources
 (Copyright Novell Inc.). Imported from https://svn.poeml.de/svn/apachestats/trunk/

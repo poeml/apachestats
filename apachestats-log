@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """One local Apache sample per timer invocation."""
-import argparse, fcntl, json, re, subprocess, time
+import argparse, fcntl, json, re, socket, subprocess, time
 from pathlib import Path
 from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler
 
@@ -61,7 +61,7 @@ def collect(root, port, now):
     for char, label in zip('_SRWKDCLGI.', 'idle starting reading writing keepalive dns closing logging graceful cleanup open'.split()):
         metrics['score_'+label] = fields['Scoreboard'].count(char) if 'Scoreboard' in fields else None
     groups = memory()
-    current = dict(time=now, metrics=metrics, groups=groups,
+    current = dict(hostname=socket.gethostname(), time=now, metrics=metrics, groups=groups,
                    mpm=fields.get('ServerMPM'), restart=fields.get('RestartTime'))
     atomic(root/'current.json',current)
     series = {'status':metrics}

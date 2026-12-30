@@ -15,8 +15,9 @@ canvas{width:100%;height:185px;touch-action:none;cursor:crosshair;display:block}
 p,small{color:#a7bdd3}#info{position:sticky;top:0;background:#0b1520;padding:10px 0;z-index:2}
 .legend{font-size:12px;font-variant-numeric:tabular-nums;margin:6px 0;gap:12px}
 strong{font-variant-numeric:tabular-nums}
+#host{color:#e4edf7;font-size:.8em;letter-spacing:0;overflow-wrap:anywhere}#host:not(:empty)::before{content:" / ";color:#829bb4}h1{min-width:0}
 </style>
-<header><h1>apache<span>stats</span></h1><nav><button data-range="day">24 h</button><button data-range="month">30 Tage</button><button data-range="year">1 Jahr</button><button id="reset">Zoom zurück</button></nav></header>
+<header><h1>apache<span>stats</span><span id="host"></span></h1><nav><button data-range="day">24 h</button><button data-range="month">30 Tage</button><button data-range="year">1 Jahr</button><button id="reset">Zoom zurück</button></nav></header>
 <div id="status"></div>
 <div id="info">Lade Messwerte …</div>
 <main></main>
@@ -116,6 +117,9 @@ async function load(r){
    }));
    if(id!==request)return;
    if(data.version!==2)throw Error('Alpha-2-Export ausstehend');
+   const host=cur.hostname||'';
+   $('#host').textContent=host;
+   document.title=host?host+' · apachestats':'apachestats · Serverstatus';
    range=r;generated=data.generated;step=data.step;rows=view=data.rows;cols=data.columns;
    $('#status').textContent=(Date.now()/1000-cur.time>150?'⚠ Messung veraltet · ':'')+(cur.mpm||'Apache')+' · '+date(cur.time)+' · Neustart '+(cur.restart||'–')+' · '+Object.entries(cur.groups).map(([g,v])=>g+' × '+v.processes+' ('+fmt(v.rss)+' MiB RSS, '+fmt(v.pss)+' MiB PSS)').join(' · ');
    document.querySelectorAll('[data-range]').forEach(b=>b.classList.toggle('active',b.dataset.range===r));

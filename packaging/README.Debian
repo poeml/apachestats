@@ -1,0 +1,12 @@
+Manual trial package. No automatic scheduling or Apache changes.
+Use the normal account that owns the existing state directory.
+Keep the existing state path and replace the old cron entry with
+
+* * * * * /usr/bin/apachestats-log --state "$HOME/scm/apachestats/state" --web "$HOME/scm/apachestats/web"
+
+Use a dedicated web directory if the Git checkout should remain clean.
+Install the dashboard in the chosen web directory after each upgrade:
+  install -m644 /usr/share/apachestats/index.html "$HOME/scm/apachestats/web/index.html"
+This replaces the dashboard file. Preserve local changes first.
+For a Git checkout, prefer upgrading the Git files directly instead.
+Keep the dashboard private. It includes process group names.

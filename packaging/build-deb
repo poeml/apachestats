@@ -1,0 +1,32 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+dest=${1:-.}
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+version=2.0.0~alpha2-1
+install -Dm755 apachestats-log "$tmp/usr/bin/apachestats-log"
+install -Dm644 web/index.html "$tmp/usr/share/apachestats/index.html"
+doc=$tmp/usr/share/doc/apachestats
+install -Dm644 README.md "$doc/README.md"
+install -m644 packaging/README.Debian "$doc/"
+cat >"$doc/copyright" <<END
+apachestats 2.0 alpha 2
+Original software by Peter Poeml, copyright Novell Inc. (GPL).
+New implementation released under GNU GPL version 2 or later.
+See /usr/share/common-licenses/GPL-2.
+END
+mkdir "$tmp/DEBIAN"
+cat >"$tmp/DEBIAN/control" <<END
+Package: apachestats
+Version: $version
+Section: admin
+Priority: optional
+Architecture: all
+Maintainer: apachestats local builds <apachestats@localhost>
+Depends: python3 (>= 3.9), rrdtool
+Description: Local Apache status history and static dashboard
+ Collect mod_status samples with RRDtool and export local JSON.
+ No service or cron job is activated during installation.
+END
+dpkg-deb --root-owner-group -b "$tmp" "$dest/apachestats_${version}_all.deb"

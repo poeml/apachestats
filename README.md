@@ -59,3 +59,12 @@ Still pending: access log analysis, high-frequency live mode and packaging.
     python3 test.py --browser
 
 The latter also needs Playwright and its Chromium installation.
+
+## OBS releases
+
+Pushes to main build and test Debian sources. Configure OBS_USER and
+OBS_PASSWORD in this repository's Actions secrets. To publish, run
+Actions → OBS packages → Run workflow on main with publish enabled.
+The destination is home:poeml/apachestats. Use a newer Debian version
+for each release. Update the upstream version for changes outside debian/.
+Generate local sources with bash packaging/obs/source.sh from a clean checkout.

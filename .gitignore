@@ -1,3 +1,4 @@
 state/
 web/*.json
 web/*.tmp
+/build/

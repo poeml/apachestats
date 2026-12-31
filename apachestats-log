@@ -113,6 +113,8 @@ def fetch(path,step,start,end,cf='AVERAGE'):
 import os
 import stat
 import bisect
+import bz2
+from datetime import date, timedelta
 import sys
 from collections import Counter
 
@@ -157,18 +159,22 @@ def identity(f):
     return [st.st_dev, st.st_ino]
 
 
-def follow(f, start, totals, seconds, fields):
+def follow(f, start, totals, seconds, fields, archive=False):
     f.seek(start)
-    end = os.fstat(f.fileno()).st_size
-    while f.tell() < end:
+    if archive and f.tell()!=start:
+        raise ValueError('archive shorter than saved offset')
+    end = None if archive else os.fstat(f.fileno()).st_size
+    def read_part():
+        return f.readline(65536 if archive else min(65536,end-f.tell()))
+    while archive or f.tell()<end:
         pos = f.tell()
-        line = f.readline(min(65536, end-pos))
+        line = read_part()
         long = False
         while not line.endswith(b'\n'):
-            if f.tell() >= end:
-                return pos   # incomplete line, retry next minute
+            if not line:
+                return pos   # keep a partial line for the next poll
             long = True
-            line = f.readline(min(65536, end-f.tell()))
+            line = read_part()
         try:
             if long:
                 raise ValueError
@@ -228,6 +234,108 @@ def batch(config, prev):
                 totals=totals,peak=max(seconds.values(),default=0),note=' · '.join(notes))
 
 
+def daily_batch(config, prev, now):
+    """Read calendar days independently of cronolog's optional current link."""
+    template = config['template']
+    if (not isinstance(template, str) or not template.startswith('/')
+            or not all(k in template for k in ('%Y','%m','%d'))
+            or '%' in re.sub('%[Ymd]', '', template)):
+        raise ValueError('daily template requires absolute path with %Y, %m, %d')
+    today = date.fromtimestamp(now)
+    day = timedelta(days=1)
+    def filename(d):
+        return Path(d.strftime(template))
+
+    link = Path(config['path'])
+    fields = FORMATS[config['format']]
+    totals = [0]*(len(KEYS)+len(BOUNDS)+1)
+    seconds = Counter()
+    notes = []
+    cursors = {}
+    first = today
+    if prev.get('config') == config:
+        cursors = prev['days']
+        first = date.fromisoformat(prev['day'])
+        if (first-day).isoformat() in cursors:
+            first -= day
+    elif prev.get('config') == {k:config[k] for k in ('path','format')}:
+        # Keep the existing uncompressed offset when enabling template mode.
+        first = date.fromtimestamp(prev['time'])
+        for d in (first,first-day):
+            if str(filename(d)) == prev['target']:
+                cursors[d.isoformat()] = dict(ident=prev['ident'],offset=prev['offset'])
+                first = d
+                break
+        else:
+            raise ValueError('template does not match previous log target')
+    else:
+        # Do not import pre-installation traffic, including yesterday's file.
+        try:
+            with regular(filename(today)) as f:
+                cursors[today.isoformat()] = dict(ident=identity(f),offset=os.fstat(f.fileno()).st_size)
+        except FileNotFoundError:
+            pass
+        notes.append('Start am Dateiende')
+
+    if first < today-14*day:
+        first = today-14*day
+        notes.append('Mehr als 14 Tage Rückstand, Lücke möglich')
+    current = None
+    d = first
+    while d <= today:
+        key = d.isoformat()
+        path = filename(d)
+        old = cursors.get(key,{})
+        offset = old.get('offset',0)
+        try:
+            try:
+                raw = regular(path)
+                compressed = False
+            except FileNotFoundError:
+                if d == today:
+                    raise
+                raw = regular(str(path)+'.bz2')
+                compressed = True
+            with raw:
+                ident = identity(raw)
+                size = os.fstat(raw.fileno()).st_size
+                if compressed:
+                    if old.get('archive') != [ident,size]:
+                        with bz2.BZ2File(raw) as stream:
+                            offset = follow(stream,offset,totals,seconds,fields,archive=True)
+                        cursors[key] = dict(offset=offset,archive=[ident,size])
+                        notes.append('Archiv nachgelesen '+key)
+                else:
+                    if old and (old.get('ident')!=ident or size<offset):
+                        offset = 0
+                        notes.append('Datei ersetzt oder gekürzt '+key)
+                    offset = follow(raw,offset,totals,seconds,fields)
+                    cursors[key] = dict(ident=ident,offset=offset)
+                    if d == today:
+                        current = ident
+        except FileNotFoundError:
+            if d == today:
+                notes.append('Warte auf Tagesdatei '+key)
+            elif not old.get('archive'):
+                notes.append('Tagesdatei fehlt '+key+' (kein Traffic oder Lücke)')
+        d += day
+    if current:
+        try:
+            st = link.stat()
+            if [st.st_dev,st.st_ino] != current:
+                notes.append('Symlink abweichend, Tagesdatei aktiv')
+        except OSError:
+            notes.append('Symlink nicht erreichbar, Tagesdatei aktiv')
+    if totals[10]:
+        notes.append(f'{totals[10]} ungültige Zeilen')
+    sample = dict(config=config,day=today.isoformat(),
+                  days={k:v for k,v in cursors.items() if k>=(today-day).isoformat()},
+                  ident=current or ['pending',str(filename(today))],note=' · '.join(notes))
+    if prev and (current or totals[0] or totals[10]):
+        sample.update(totals=totals,peak=max(seconds.values(),default=0))
+    return sample
+
+
 def store_sample(db, sample, retry=True):
     if 'totals' not in sample:
         return
@@ -256,7 +364,7 @@ def access(root, config_path, now):
         state = root/('access-'+name+'.json')
         db = state.with_suffix('.rrd')
         try:
-            if (not isinstance(cfg,dict) or set(cfg) != {'path','format'}
+            if (not isinstance(cfg,dict) or set(cfg)-{'template'} != {'path','format'}
                     or cfg['format'] not in FORMATS or not Path(cfg['path']).is_absolute()):
                 raise ValueError
             prev = json.loads(state.read_text()) if state.exists() else {}
@@ -266,7 +374,7 @@ def access(root, config_path, now):
             if prev and stamp<=prev['stamp']:
                 sample = prev
             else:
-                sample = batch(cfg,prev)
+                sample = daily_batch(cfg,prev,now) if 'template' in cfg else batch(cfg,prev)
                 sample.update(stamp=stamp,time=now,elapsed=max(1,now-prev.get('time',now-60)))
                 if tuple(sample['ident']) in seen:
                     raise ValueError('duplicate log')
@@ -276,7 +384,7 @@ def access(root, config_path, now):
                 atomic(state,sample)
             seen.add(tuple(sample['ident']))
             result[name] = dict(note=sample['note'],format=cfg['format'])
-        except (OSError,ValueError,KeyError,TypeError,subprocess.CalledProcessError) as err:
+        except (OSError,EOFError,ValueError,KeyError,TypeError,subprocess.CalledProcessError) as err:
             print(f'apachestats: log {name}: {err}',file=sys.stderr)
             result[name] = dict(note='Lesefehler oder Konfiguration prüfen',format='error')
     return result

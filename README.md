@@ -148,6 +148,45 @@ Up to 32 sources are supported. Labels are visible in the dashboard.
 - Remove a source from the configuration to stop reading it. Its state
   stays on disk. Old exports may retain aggregates until regenerated.
 
+### Daily cronolog files
+
+For a daily log tree, add an absolute `template` to an entry. Use the
+collector host's local calendar and the same timezone as cronolog.
+Only the numeric substitutions `%Y`, `%m` and `%d` are supported.
+
+```json
+{
+  "files.example.org": {
+    "path": "/var/log/apache2/files.example.org/access.log",
+    "template": "/var/log/apache2/files.example.org/%Y/%m/files.example.org-%Y%m%d-access.log",
+    "format": "combinedio_duration"
+  }
+}
+```
+
+With a template, the dated file is authoritative. The collector checks
+the current symlink and reports a mismatch or a broken link in the
+dashboard. It still reads the dated file. Before the first request of
+the day, a missing daily file is normal. If the file never appears,
+check cronolog and its permissions. A stale writer that continues to use
+an older file can still cause missing data.
+
+On first activation an existing daily file starts at EOF. Adding the
+template to an existing source preserves the cursor if the previous
+target matches its poll date or the day before. Keep the same source
+label, path and format. The collector checks yesterday for late writes,
+and scans up to 14 previous calendar days after downtime. It can read a
+previous day's `.bz2` archive when the plain file has disappeared. Archive
+offsets refer to uncompressed bytes. Compressed input is streamed, but
+decompression may take time. A corrupt archive can block that source
+until repaired. Check the service journal on errors.
+
+Recovered requests count towards the next batch. Historical minute
+samples are not reconstructed. Missing days can represent either a
+quiet site or a gap. Check traversal rights on all parent directories
+and read access to dated files, including after a year change.
+Default symlink-only behaviour is unchanged when `template` is absent.
+
 ## Is collection working?
 
 ```sh

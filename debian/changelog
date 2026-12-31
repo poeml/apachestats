@@ -1,3 +1,10 @@
+apachestats (2.0.0~alpha3.1-1) unstable; urgency=medium
+
+  * Support daily cronolog templates and previous .bz2 files.
+  * Retain existing log cursors and report stale or missing symlinks.
+
+ -- Peter Poeml <peter@poeml.de>  Thu, 31 Dec 2026 01:32:00 +0100
+
 apachestats (2.0.0~alpha3-1) unstable; urgency=medium
 
   * Add opt-in access log collection, per-source RRDs, latency histograms

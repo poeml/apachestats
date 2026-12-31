@@ -106,6 +106,53 @@ with tempfile.TemporaryDirectory() as tmp:
     config.write_text(json.dumps({'missing':cfg}))
     assert scan(0)['missing']['format']=='error'
     print('Access log rotation, offsets, histogram, missing source and export OK')
+    # cronolog: calendar rollover, missing/dangling/stale links, late writes,
+    # migration from an inode cursor, compressed archive and missed days.
+    import bz2, datetime
+    def when(day):
+        return int(datetime.datetime.fromisoformat(day).timestamp())
+    daily=m['daily_batch']
+    template=str(root/'%Y/%m/site-%Y%m%d-access.log')
+    def dayfile(day):
+        p=Path(datetime.datetime.fromisoformat(day).strftime(template))
+        p.parent.mkdir(parents=True,exist_ok=True)
+        return p
+    dec=dayfile('2026-12-31')
+    dec.write_bytes(line)
+    link.symlink_to(dec)
+    daily_cfg=dict(cfg,template=template)
+    old=m['batch'](cfg,{})
+    old['time']=when('2026-12-31T23:58')
+    fresh=daily(daily_cfg,{},old['time'])
+    assert fresh['days']['2026-12-31']['offset']==len(line)
+    with dec.open('ab') as out:
+        out.write(line)
+    midnight=when('2027-01-01')
+    pending=daily(daily_cfg,old,midnight)
+    assert pending['totals'][0]==1 and 'Warte' in pending['note']
+    jan=dayfile('2027-01-01')
+    jan.write_bytes(line*2)
+    new=daily(daily_cfg,pending,midnight+60)
+    assert new['totals'][0]==2 and 'abweichend' in new['note']
+    dec.with_suffix('.log.bz2').write_bytes(bz2.compress(line*3))
+    dec.unlink()
+    after=daily(daily_cfg,new,midnight+120)
+    assert after['totals'][0]==1 and 'nicht erreichbar' in after['note']
+    link.unlink()
+    link.symlink_to(jan)
+    done=daily(daily_cfg,after,midnight+180)
+    assert done['totals'][0]==0 and not done['note']
+    jan.unlink()
+    jan.with_suffix('.log.bz2').write_bytes(bz2.compress(line*4))
+    dayfile('2027-01-02').with_suffix('.log.bz2').write_bytes(bz2.compress(line*5))
+    dayfile('2027-01-03').write_bytes(line*3)
+    recovered=daily(daily_cfg,done,when('2027-01-03'))
+    assert recovered['totals'][0]==10
+    assert daily(daily_cfg,recovered,when('2027-01-03T00:01'))['totals'][0]==0
+    config.write_text(json.dumps({'calendar':daily_cfg}))
+    assert m['access'](root,config,when('2027-01-03'))['calendar']['format']=='combinedio_duration'
+    assert 'Warte' in m['access'](root,config,when('2027-01-04'))['calendar']['note']
+    print('Calendar, cursor migration, broken symlink, .bz2 and year rollover OK')
     import sys
     if '--browser' in sys.argv:
         from playwright.sync_api import sync_playwright

@@ -39,11 +39,14 @@ jobs:
         env:
           MANUAL_PUBLISH: ${{ inputs.publish }}
           EVENT: ${{ github.event_name }}
+          HEAD_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           set -euo pipefail
           version=$(dpkg-parsechangelog -SVersion)
           publish=false
           if [[ "$EVENT" == workflow_dispatch && "$MANUAL_PUBLISH" == true ]]; then
+            publish=true
+          elif [[ "$EVENT" == push && "$HEAD_MESSAGE" == "Publish apachestats $version to OBS" ]]; then
             publish=true
           fi
           printf 'version=%s\npublish=%s\n' "$version" "$publish" >> "$GITHUB_OUTPUT"

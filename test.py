@@ -153,6 +153,40 @@ with tempfile.TemporaryDirectory() as tmp:
     assert m['access'](root,config,when('2027-01-03'))['calendar']['format']=='combinedio_duration'
     assert 'Warte' in m['access'](root,config,when('2027-01-04'))['calendar']['note']
     print('Calendar, cursor migration, broken symlink, .bz2 and year rollover OK')
+    # Apache GlobalLog includes virtual hosts with independent CustomLogs.
+    shared=root/'compact.log'
+    one=b'one.test 1798678094 GET 200 92 210 311\n'
+    two=b'two.test 1798678094 PROPFIND 404 79 397 1500000\n'
+    shared.write_bytes(one)
+    global_access=m['global_access']
+    global_access(root,end-180,shared)
+    with shared.open('ab') as out:
+        out.write(one+one+two+b'broken\n')
+    global_access(root,end-120,shared)
+    with shared.open('ab') as out:
+        out.write(two)
+    shared.rename(root/'compact.log.1')
+    shared.write_bytes(one)
+    global_access(root,end-60,shared)
+    global_access(root,end-60,shared)
+    with shared.open('ab') as out:
+        out.write(two)
+    shared_sources=global_access(root,end,shared)
+    (root/'sources.json').write_text(json.dumps({**sources,**shared_sources}))
+    m['export'](root,root,end)
+    logs=json.loads((root/'day.json').read_text())['logs']
+    all_hosts,host1,host2=shared_sources
+    assert host1.endswith('one.test') and host2.endswith('two.test')
+    def logged(label,index):
+        return dict(zip(logs['columns'],logs['sources'][label][index][1:]))
+    assert logged(all_hosts,0)['peak']==3
+    assert logged(all_hosts,0)['invalid']>0
+    assert logged(host1,0)['peak']==2 and logged(host1,0)['mean']==0.311
+    assert logged(host2,0)['four']>0 and logged(host2,0)['dav']>0
+    assert logged(host2,0)['p95']==2000
+    assert logged(all_hosts,1)['peak']==2
+    assert logged(host1,2)['req']==0 and logged(host2,2)['peak']==1
+    print('GlobalLog aggregation, host selection and rotation OK')
     import sys
     if '--browser' in sys.argv:
         from playwright.sync_api import sync_playwright
@@ -168,6 +202,9 @@ with tempfile.TemporaryDirectory() as tmp:
             assert page.title()==socket.gethostname()+' · apachestats'
             assert page.locator('#source').input_value()=='demo'
             assert 'p95' in page.locator('main').inner_text()
+            page.select_option('#source',label=host2)
+            assert 'p95' in page.locator('main').inner_text()
+            assert 'Log-Traffic' in page.locator('main').inner_text()
             box=page.locator('canvas').first.bounding_box()
             page.mouse.move(box['x']+20,box['y']+30)
             page.mouse.down()

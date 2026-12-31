@@ -9,7 +9,7 @@ Rules-Requires-Root: no
 Package: apachestats
 Architecture: all
 Depends: ${misc:Depends}, adduser, python3 (>= 3.9), rrdtool
-Recommends: apache2
+Recommends: apache2, logrotate, procps
 Description: Apache mod_status visualizer and historical monitoring
  Collect local Apache worker, traffic, duration and process statistics
  once per minute and serve a static dashboard without an application server.

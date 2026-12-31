@@ -1,0 +1,15 @@
+/var/log/apachestats/access.log {
+    daily
+    missingok
+    notifempty
+    rotate 2
+    compress
+    delaycompress
+    nodateext
+    create 0640 root apachestats
+    postrotate
+        if [ -f /etc/apache2/conf-enabled/apachestats-log.conf ] && pgrep -f '^/usr/sbin/apache2' >/dev/null; then
+            invoke-rc.d apache2 reload
+        fi
+    endscript
+}

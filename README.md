@@ -85,6 +85,49 @@ group names. Local users on the server can also reach the loopback listener.
 
 ## Optional access log analysis
 
+### One compact log for all virtual hosts (Debian)
+
+If you don't want to grant access to existing logs, the package ships
+an optional Apache configuration. Enable it as root:
+
+```sh
+a2enconf apachestats-log
+apache2ctl configtest && systemctl reload apache2
+```
+
+This is separate from the dashboard site. Apache 2.4.19+ with
+`mod_log_config` and `mod_logio` is required. The packaged collector
+detects the enabled configuration at its next run. No logs.json entry
+is required. Allow one poll to establish a cursor, generate traffic,
+then check the source selector after the following minute.
+
+The extra log records one line per completed request, including requests
+to virtual hosts with their own CustomLog. It contains the configured
+server name (%v), Unix start second, method, final status, bytes in and
+out, and duration in microseconds. It omits client addresses, request
+targets, user agents, referrers and cookies. Server names and timing can
+still be sensitive. The status probe and dashboard traffic are included.
+
+The package creates /var/log/apachestats/access.log as root:apachestats
+with mode 0640. The collector reads it once per minute. Install logrotate
+and procps for the supplied daily rotation policy (two old files, delayed
+compression and an Apache reload after rotation). Check free space on
+high-volume sites before enabling this additional write per request.
+
+Select **GlobalLog · alle** for the total or a specific host for its
+breakdown. The first 32 distinct names seen since initialization get
+individual histories. Later names still contribute to the total. Virtual
+hosts sharing a ServerName are grouped together. Existing logs.json
+sources remain independent: never add their rates to the global rate.
+Back up global.json with the RRDs. To disable new logging:
+
+```sh
+a2disconf apachestats-log
+apache2ctl configtest && systemctl reload apache2
+```
+
+### Existing access logs
+
 Enable one file first. For example, if a virtual host already uses the
 following format, no Apache change is necessary:
 

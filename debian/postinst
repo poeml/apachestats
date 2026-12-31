@@ -6,6 +6,10 @@ if [ "$1" = configure ]; then
     fi
     install -d -o apachestats -g apachestats -m 0755 /var/lib/apachestats
     install -d -o apachestats -g apachestats -m 0700 /var/lib/apachestats/state
+    install -d -o root -g apachestats -m 0750 /var/log/apachestats
+    if [ ! -e /var/log/apachestats/access.log ]; then
+        install -o root -g apachestats -m 0640 /dev/null /var/log/apachestats/access.log
+    fi
 fi
 #DEBHELPER#
 exit 0

@@ -13,3 +13,7 @@ The site serves http://127.0.0.1:8080/ locally. Keep it private.
 No user cron jobs are modified. Stop any previous collector first.
 The timer updates /var/lib/apachestats/state. Removing the package does
 not delete history. Disable the site before purging the package.
+
+For the optional host-wide compact log use a2enconf apachestats-log,
+then apache2ctl configtest && systemctl reload apache2. The systemd
+collector detects it automatically. See README.md for storage and privacy.

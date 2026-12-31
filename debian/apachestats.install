@@ -2,3 +2,4 @@ apachestats-log usr/bin
 web/index.html usr/share/apachestats
 debian/apachestats.conf etc/apachestats
 debian/sites-available/apachestats.conf etc/apache2/sites-available
+debian/conf-available/apachestats-log.conf etc/apache2/conf-available

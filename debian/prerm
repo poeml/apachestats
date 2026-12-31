@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+if [ "$1" = remove ] && [ -L /etc/apache2/conf-enabled/apachestats-log.conf ] && command -v a2disconf >/dev/null; then
+    a2disconf apachestats-log
+    if pgrep -f '^/usr/sbin/apache2' >/dev/null; then
+        invoke-rc.d apache2 reload
+    fi
+fi
+#DEBHELPER#
+exit 0

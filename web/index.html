@@ -102,7 +102,7 @@ function selectSource(){
    rows=serverRows.map(row=>row.concat(series.get(row[0])||Array(extra.length).fill(null)));
    const info=logStatus[name];
    $('#note').textContent=[info.format,info.note,series.size?'':'Noch keine Messwerte in diesem Zeitraum',
-     info.format==='combinedio_duration'?'p50/95/99 als Klassenobergrenzen · letzte Klasse > 32 s ohne Zahlenwert':'',
+     ['combinedio_duration','compact'].includes(info.format)?'p50/95/99 als Klassenobergrenzen · letzte Klasse > 32 s ohne Zahlenwert':'',
      'Weitere Diagramme zeigen den gesamten Server.'].filter(Boolean).join(' · ');
  }
  view=rows;start=null;build();draw();
@@ -122,8 +122,8 @@ function logCharts(){
  if(!info||!logData.columns)return;
  chart('Access-Log · Anfragen/s',{req:'Gesamt',dav:'DAV-Methoden'});
  chart('HTTP-Status · /s',{one:'1xx',two:'2xx',three:'3xx',four:'4xx',five:'5xx'});
- if(info.format.startsWith('combinedio'))chart('Log-Traffic · B/s',{incoming:'Eingang',outgoing:'Ausgang'});
- if(info.format==='combinedio_duration'){
+ if(info.format==='compact'||info.format.startsWith('combinedio'))chart('Log-Traffic · B/s',{incoming:'Eingang',outgoing:'Ausgang'});
+ if(['combinedio_duration','compact'].includes(info.format)){
    chart('Request-Dauer · ms',{mean:'Ø',p50:'p50 ≤',p95:'p95 ≤',p99:'p99 ≤'});
    chart('Langsame Anfragen · /s',{slow:'≥ 1 s'});
  }

@@ -113,6 +113,7 @@ def fetch(path,step,start,end,cf='AVERAGE'):
 import os
 import stat
 import bisect
+import hashlib
 import bz2
 from datetime import date, timedelta
 import sys
@@ -159,7 +160,83 @@ def identity(f):
     return [st.st_dev, st.st_ino]
 
 
-def follow(f, start, totals, seconds, fields, archive=False):
+# Keep the server-wide log independent of manually selected files. Their
+# traffic overlaps, so never sum the two sources. One cursor for all vhosts.
+GLOBAL_PATH = Path('/var/log/apachestats/access.log')
+GLOBAL_CONF = Path('/etc/apache2/conf-enabled/apachestats-log.conf')
+HOST_LIMIT = 32
+
+
+def compact_line(line):
+    parts = line.split()
+    if len(parts)!=7:
+        raise ValueError
+    host,stamp,method,code,*values = parts
+    if (not re.fullmatch(rb'[A-Za-z0-9._:\[\]-]{1,253}',host)
+            or not stamp.isdigit() or len(stamp)>16
+            or not re.fullmatch(rb'[1-5][0-9]{2}',code)
+            or any(not v.isdigit() or len(v)>18 for v in values)):
+        raise ValueError
+    return host.decode('ascii').lower(),stamp,method,int(code[:1]),list(map(int,values))
+
+
+def record(totals,seconds,stamp,method,code,tail):
+    totals[0] += 1
+    totals[code] += 1
+    totals[9] += method in DAV
+    if stamp in seconds or len(seconds)<4096:
+        seconds[stamp] += 1
+    if tail:
+        totals[6] += tail[0]
+        totals[7] += tail[1]
+    if len(tail)==3:
+        duration = tail[2]/1000
+        totals[8] += duration >= 1000
+        totals[11] += duration
+        totals[12+bisect.bisect_left(BOUNDS,duration)] += 1
+
+
+def bucket():
+    return [0]*(len(KEYS)+len(BOUNDS)+1),Counter()
+
+
+def global_series(root,sample,retry):
+    if 'totals' not in sample:
+        return
+    store_sample(root/'global.rrd',sample,retry)
+    for name,entry in sample['hosts'].items():
+        idx=hashlib.sha256(name.encode()).hexdigest()[:24]
+        store_sample(root/f'global-{idx}.rrd',dict(sample,**entry),retry)
+
+
+def global_access(root,now,path=GLOBAL_PATH):
+    state = root/'global.json'
+    prev = json.loads(state.read_text()) if state.exists() else {}
+    if prev and not prev.get('stored'):
+        global_series(root,prev,True)
+    stamp = now//60*60
+    if stamp<=prev.get('stamp',0):
+        sample = prev
+    else:
+        hosts = {name:bucket() for name in prev.get('hosts',{})}
+        sample = batch(dict(path=str(path),format='combinedio_duration'),prev,hosts)
+        sample.update(time=now,stamp=stamp,elapsed=max(1,now-prev.get('time',now-60)))
+        sample['hosts'] = {name:dict(totals=t,peak=max(s.values(),default=0))
+                           for name,(t,s) in hosts.items()}
+        if len(hosts)>=HOST_LIMIT:
+            sample['note'] += ' · Weitere Hosts nur in Gesamtsumme'
+        atomic(state,sample)
+        global_series(root,sample,False)
+        sample['stored']=True
+        atomic(state,sample)
+    result = {'GlobalLog · alle':dict(note=sample['note'],format='compact',slot=-1)}
+    for name in sample['hosts']:
+        idx=hashlib.sha256(name.encode()).hexdigest()[:24]
+        result['GlobalLog · '+name]=dict(note='',format='compact',slot=idx)
+    return result
+
+
+def follow(f, start, totals, seconds, fields, archive=False, hosts=None):
     f.seek(start)
     if archive and f.tell()!=start:
         raise ValueError('archive shorter than saved offset')
@@ -178,27 +255,22 @@ def follow(f, start, totals, seconds, fields, archive=False):
         try:
             if long:
                 raise ValueError
-            stamp, method, code, tail = decode_log(line, fields)
+            if hosts is None:
+                stamp, method, code, tail = decode_log(line, fields)
+            else:
+                host,stamp,method,code,tail = compact_line(line)
+                if host not in hosts and len(hosts)<HOST_LIMIT:
+                    hosts[host]=bucket()
+                if host in hosts:
+                    record(*hosts[host],stamp,method,code,tail)
         except (ValueError, IndexError):
             totals[10] += 1
             continue
-        totals[0] += 1
-        totals[code] += 1
-        totals[9] += method in DAV
-        if stamp in seconds or len(seconds)<4096:
-            seconds[stamp] += 1
-        if fields:
-            totals[6] += tail[0]
-            totals[7] += tail[1]
-        if fields == 3:
-            duration = tail[2]/1000
-            totals[8] += duration >= 1000
-            totals[11] += duration
-            totals[12+bisect.bisect_left(BOUNDS,duration)] += 1
+        record(totals,seconds,stamp,method,code,tail)
     return f.tell()
 
 
-def batch(config, prev):
+def batch(config, prev, hosts=None):
     path = Path(config['path'])
     fields = FORMATS[config['format']]
     totals = [0]*(len(KEYS)+len(BOUNDS)+1)
@@ -217,7 +289,7 @@ def batch(config, prev):
                 try:
                     with regular(candidate) as old:
                         if identity(old) == prev['ident']:
-                            follow(old,start,totals,seconds,fields)
+                            follow(old,start,totals,seconds,fields,hosts=hosts)
                             break
                 except OSError:
                     continue
@@ -227,7 +299,7 @@ def batch(config, prev):
         elif size < start:
             notes.append('Datei gekürzt')
             start = 0
-        offset = follow(f,start,totals,seconds,fields)
+        offset = follow(f,start,totals,seconds,fields,hosts=hosts)
     if totals[10]:
         notes.append(f'{totals[10]} ungültige Zeilen')
     return dict(config=config,target=target,ident=ident,offset=offset,
@@ -419,12 +491,15 @@ def log_export(root, sources, step, start, end):
     result = {}
     for name,info in sources.items():
         db = root/('access-'+name+'.rrd')
+        if 'slot' in info:
+            slot=info['slot']
+            db=root/('global.rrd' if slot==-1 else f'global-{slot}.rrd')
         if not db.exists() or info['format']=='error':
             continue
         rows = []
         for t,v in fetch(db,step,start,end):
             if v[0] is not None:
-                rows.append([t,*summarize(v,FORMATS[info['format']])])
+                rows.append([t,*summarize(v,3 if 'slot' in info else FORMATS[info['format']])])
         result[name] = rows
     return dict(columns=OUT,sources=result)
 
@@ -481,6 +556,12 @@ if __name__ == '__main__':
         except (ValueError,OSError) as exc:
             print(f'apachestats: logs disabled: {exc}',file=sys.stderr)
             sources={}
+        if GLOBAL_CONF.is_file() and args.state==Path('/var/lib/apachestats/state'):
+            try:
+                sources={**global_access(args.state,now),**sources}
+            except (OSError,ValueError,subprocess.CalledProcessError) as exc:
+                print(f'apachestats: GlobalLog: {exc}',file=sys.stderr)
+                sources['GlobalLog · alle']=dict(note='GlobalLog prüfen',format='error')
         atomic(args.state/'sources.json', sources)
         collect(args.state,args.port,now)
         if args.web:

@@ -48,6 +48,64 @@ with tempfile.TemporaryDirectory() as tmp:
     assert groups['all']['pss'] is None
     assert groups['wsgi-belegung']==dict(rss=2,processes=2,pss=None)
     print('RRD, counters, cache and WSGI OK')
+    # Existing lines are intentionally skipped. Simulate a partial write and
+    # two rotations across collector invocations, with the same timestamp.
+    log=root/'access.log'
+    config=root/'logs.json'
+    config.write_text(json.dumps({'demo':{'path':str(log),'format':'combinedio_duration'}}))
+    line=b'192.0.2.1 - - [31/Dec/2026:00:40:00 +0100] TLSv1.3 AES "PROPFIND /private HTTP/1.1" 207 12 "-" "agent" 60 120 4000\n'
+    assert m['decode_log'](line,3)[1:]==(b'PROPFIND',2,[60,120,4000])
+    simple=line.replace(b'TLSv1.3 AES ',b'').split(b' 60 120')[0]
+    assert m['decode_log'](b'host '+simple,0)[-1]==[]
+    assert m['decode_log'](simple+b' 60 120',2)[-1]==[60,120]
+    log.write_bytes(line)
+    def scan(minutes):
+        return m['access'](root,config,end-minutes*60)
+    assert 'Start' in scan(5)['demo']['note']
+    with log.open('ab') as out:
+        out.write(line+line[:25])
+    scan(4)
+    state=root/'access-demo.json'
+    def sample():
+        return json.loads(state.read_text())
+    assert sample()['totals'][0]==1
+    with log.open('ab') as out:
+        out.write(line[25:]+line.replace(b'207 12',b'503 12').replace(b'4000\n',b'1550000\n'))
+    log.rename(root/'access.log.1')
+    log.write_bytes(line+b'bad\n')
+    assert 'Rotation' in scan(3)['demo']['note']
+    assert sample()['totals'][:11]==[3,0,2,0,0,1,180,360,1,3,1]
+    assert sample()['peak']==3
+    assert '/private' not in state.read_text()
+    scan(2)
+    assert sample()['totals'][0]==0
+    log.write_bytes(b'bad\n')
+    assert 'gekürzt' in scan(1)['demo']['note']
+    with log.open('ab') as out:
+        out.write(line)
+    sources=scan(0)
+    (root/'sources.json').write_text(json.dumps(sources))
+    m['export'](root,root,end)
+    logs=json.loads((root/'day.json').read_text())['logs']
+    stats=dict(zip(logs['columns'],logs['sources']['demo'][1][1:]))
+    assert stats['incoming']==3 and stats['outgoing']==6 and stats['p95']==2000, stats
+    assert stats['p50']==4 and stats['peak']==3
+    a,b=root/'a',root/'b'
+    a.write_bytes(line)
+    b.write_bytes(line)
+    link=root/'current'
+    link.symlink_to(a)
+    cfg=dict(path=str(link),format='combinedio_duration')
+    first=m['batch'](cfg,{})
+    with a.open('ab') as out:
+        out.write(line)
+    link.unlink()
+    link.symlink_to(b)
+    assert m['batch'](cfg,first)['totals'][0]==2
+    link.unlink()
+    config.write_text(json.dumps({'missing':cfg}))
+    assert scan(0)['missing']['format']=='error'
+    print('Access log rotation, offsets, histogram, missing source and export OK')
     import sys
     if '--browser' in sys.argv:
         from playwright.sync_api import sync_playwright
@@ -61,6 +119,8 @@ with tempfile.TemporaryDirectory() as tmp:
             page.wait_for_function('view.length>5',timeout=3000)
             assert page.locator('#host').text_content()==socket.gethostname()
             assert page.title()==socket.gethostname()+' · apachestats'
+            assert page.locator('#source').input_value()=='demo'
+            assert 'p95' in page.locator('main').inner_text()
             box=page.locator('canvas').first.bounding_box()
             page.mouse.move(box['x']+20,box['y']+30)
             page.mouse.down()

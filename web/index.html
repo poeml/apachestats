@@ -21,10 +21,14 @@ strong{font-variant-numeric:tabular-nums}
 details{overflow:auto}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
 td,th{text-align:right;border-bottom:1px solid #26394b;padding:5px 12px}
 td:first-child,th:first-child{text-align:left}th{color:#a7bdd3}
+#logs{margin:12px 0;padding:12px 16px;background:#152d39;border-left:3px solid #5be3c1;border-radius:6px}
+select{font:inherit;background:#203349;color:inherit;padding:5px;border:1px solid #466372;border-radius:5px;max-width:100%}
+#note{margin-left:10px}
 </style>
 <header><h1>apache<span>stats</span><span id="host"></span></h1><nav><button data-range="day">24 h</button><button data-range="month">30 Tage</button><button data-range="year">1 Jahr</button><button id="reset">Zoom zurück</button></nav></header>
 <div id="status"></div>
 <details id="memory"><summary>Prozessgruppen</summary><table></table></details>
+<div hidden id="logs"><label>Access-Log <select id="source"></select></label><small id="note"></small></div>
 <div id="info">Lade Messwerte …</div>
 <main></main>
 <p>Zum Zoomen einen Zeitraum aufziehen. Ø und Spitzen beziehen sich auf archivierte Messintervalle. RSS zählt gemeinsamen Speicher mehrfach. Fehlende Werte erscheinen als Lücken.</p>
@@ -87,8 +91,48 @@ function chart(title,spec){
    start=null;draw()
  };
 }
+let serverRows=[],serverCols=[],logData={},logStatus={};
+function selectSource(){
+ const name=$('#source').value;
+ cols=serverCols;rows=serverRows;
+ if(name){
+   const series=new Map((logData.sources?.[name]||[]).map(([time,...values])=>[time,values]));
+   const extra=logData.columns||[];
+   cols=serverCols.concat(extra);
+   rows=serverRows.map(row=>row.concat(series.get(row[0])||Array(extra.length).fill(null)));
+   const info=logStatus[name];
+   $('#note').textContent=[info.format,info.note,series.size?'':'Noch keine Messwerte in diesem Zeitraum',
+     info.format==='combinedio_duration'?'p50/95/99 als Klassenobergrenzen · letzte Klasse > 32 s ohne Zahlenwert':'',
+     'Weitere Diagramme zeigen den gesamten Server.'].filter(Boolean).join(' · ');
+ }
+ view=rows;start=null;build();draw();
+}
+function sources(data,cur){
+ const menu=$('#source'),old=menu.value;
+ logData=data.logs||{};logStatus=cur.logs||{};
+ const names=Object.keys(logStatus);
+ $('#logs').hidden=!names.length;
+ menu.replaceChildren(...names.map(name=>new Option(name,name)));
+ if(names.includes(old))menu.value=old;
+ selectSource();
+}
+$('#source').onchange=selectSource;
+function logCharts(){
+ const info=logStatus[$('#source').value];
+ if(!info||!logData.columns)return;
+ chart('Access-Log · Anfragen/s',{req:'Gesamt',dav:'DAV-Methoden'});
+ chart('HTTP-Status · /s',{one:'1xx',two:'2xx',three:'3xx',four:'4xx',five:'5xx'});
+ if(info.format.startsWith('combinedio'))chart('Log-Traffic · B/s',{incoming:'Eingang',outgoing:'Ausgang'});
+ if(info.format==='combinedio_duration'){
+   chart('Request-Dauer · ms',{mean:'Ø',p50:'p50 ≤',p95:'p95 ≤',p99:'p99 ≤'});
+   chart('Langsame Anfragen · /s',{slow:'≥ 1 s'});
+ }
+ if(step===60)chart('Spitze pro Logsekunde',{peak:'Anfragen'});
+ chart('Log-Qualität · /s',{invalid:'Ungültige Zeilen'});
+}
+
 function build(){
- $('main').replaceChildren();charts=[];
+ $('main').replaceChildren();charts=[];logCharts();
  chart('Anfragen · /s',{rate:'Intervall',average:'Seit Start',rate_peak:'Spitze'});
  chart('Worker',{busy:'Belegt',idle:'Frei',GracefulWorkers:'Auslaufend',busy_peak:'Spitze'});
  chart('Durchsatz · B/s',{bytes_s:'Ausgehend'});
@@ -117,9 +161,9 @@ function draw(idx){
    let max=0;
    for(const r of view)for(const [k] of lines)max=Math.max(max,r[k]||0);
    let factor=1,heading=title;
-   if(key==='bytes_s'){
+   if(key==='bytes_s'||key==='incoming'){
      const unit=Math.max(0,Math.min(3,Math.floor(Math.log2(max||1)/10)));
-     factor=1024**unit;heading='Durchsatz · '+['B','KiB','MiB','GiB'][unit]+'/s'
+     factor=1024**unit;heading=(key==='incoming'?'Log-Traffic · ':'Durchsatz · ')+['B','KiB','MiB','GiB'][unit]+'/s'
    }
    if(key==='Uptime'){
      factor=max>=86400?86400:max>=3600?3600:max>=60?60:1;
@@ -173,10 +217,10 @@ async function load(r){
    const host=cur.hostname||'';
    $('#host').textContent=host;
    document.title=host?host+' · apachestats':'apachestats · Serverstatus';
-   range=r;generated=data.generated;step=data.step;rows=view=data.rows;cols=data.columns;
+   range=r;generated=data.generated;step=data.step;serverRows=data.rows;serverCols=data.columns;
    statusPanel(cur);
    document.querySelectorAll('[data-range]').forEach(b=>b.classList.toggle('active',b.dataset.range===r));
-   build();draw()
+   sources(data,cur)
  }catch(e){$('#info').textContent='Messdaten fehlen · '+e}
 }
 document.querySelectorAll('[data-range]').forEach(b=>b.onclick=()=>load(b.dataset.range));

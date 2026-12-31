@@ -7,8 +7,7 @@ availability, response times, traffic and memory changed over the same period.
 
 A systemd timer runs a short-lived Python collector. RRDtool keeps the
 history on disk. Apache serves static HTML and JSON, and the browser draws
-the graphs. Collection continues with the dashboard closed. No access log
-reader, database server or separate dashboard service is required.
+the graphs. Collection continues with the dashboard closed. Access log analysis is optional. No database server or separate dashboard service is required.
 
 ## Reading the graphs during an incident
 
@@ -83,6 +82,71 @@ Replace `admin@webserver` with your SSH destination. Open
 [http://127.0.0.1:18080/](http://127.0.0.1:18080/) while the tunnel is open.
 Keep the dashboard private. It exposes operational details including process
 group names. Local users on the server can also reach the loopback listener.
+
+## Optional access log analysis
+
+Enable one file first. For example, if a virtual host already uses the
+following format, no Apache change is necessary:
+
+```apache
+LogFormat "%h %l %u %t \"%r\" %>s %b \"%{Referer}i\" \"%{User-Agent}i\" %I %O %D" combinedio_duration
+```
+
+Create `/etc/apachestats/logs.json` as root. The collector reads it on each
+run. Use absolute paths to regular files or stable symlinks.
+
+```json
+{
+  "files.example.org": {
+    "path": "/var/log/apache2/files-access.log",
+    "format": "combinedio_duration"
+  }
+}
+```
+
+Check access from the service account, including execute permission on
+parent directories. Configure the log producer or rotation policy to keep
+new files readable under the same policy. Prefer a dedicated log group or
+a narrowly scoped ACL. Do not make logs world-readable. The packaged
+service has ProtectHome enabled.
+
+```sh
+sudo -u apachestats test -r /var/log/apache2/files-access.log && echo readable
+journalctl -u apachestats.service -n 20
+```
+
+The first poll starts at EOF. Generate some traffic and wait for the next
+complete minute. Select the source above the graphs. Only the access log
+panels change with the selection. Server-wide charts remain visible.
+
+| Format | Fields after the quoted user agent |
+| --- | --- |
+| `combined` | None |
+| `combinedio` | Received and sent bytes (`%I %O`, requires mod_logio) |
+| `combinedio_duration` | Bytes and duration in microseconds (`%I %O %D`) |
+
+The parser accepts a leading virtual host and an SSL protocol/cipher pair
+before the quoted request. A label represents **one file**. A shared file
+combines all its hosts. Use a new label when changing the file or format.
+Up to 32 sources are supported. Labels are visible in the dashboard.
+
+- Counts, traffic and errors are rates over the time between reads. The
+  DAV series counts PROPFIND, PROPPATCH, MKCOL, MOVE, COPY, LOCK and UNLOCK.
+- The one-second peak counts requests with the same standard Apache
+  timestamp within a batch. This is a minute-by-minute estimate. Long
+  requests may finish in different batches despite sharing a start second.
+- Latency is calculated from completed log entries. Percentiles use merged
+  histograms. A p95 of ≤ 125 ms means at least 95% fell within that bound.
+  Values beyond the last bucket (32 s) have no numeric upper bound.
+- Access RRDs retain 25 hours of minute samples, 31 days at 15 minutes
+  and 370 days hourly. The collector records offsets and aggregates only.
+  It never copies request paths, client addresses or user agents to JSON.
+- Partial lines wait for the next poll. The collector checks the previous
+  symlink target and a renamed .1 file on rotation. Multiple rotations
+  between polls, delayed writes to closed generations, compression and
+  copytruncate can cause gaps. Avoid copytruncate when possible.
+- Remove a source from the configuration to stop reading it. Its state
+  stays on disk. Old exports may retain aggregates until regenerated.
 
 ## Is collection working?
 
